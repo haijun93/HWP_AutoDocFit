@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
+import 'extra_folders_dialog.dart';
 import 'related_documents_dialog.dart';
 import 'timemachine_api.dart';
 import 'timemachine_thumbnails.dart';
@@ -974,10 +975,22 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         ListTile(contentPadding:EdgeInsets.zero,title:const Text('쉬는 시간 기준'),subtitle:const Text('키보드·마우스 입력이 없는 시간'),
           trailing:DropdownButton<int>(key:const ValueKey('tm-idle-seconds'),value:idleSeconds,onChanged:idleIndexing?(value){if(value!=null)update(()=>idleSeconds=value);}:null,
             items:[for(final seconds in secondsChoices) DropdownMenuItem(value:seconds,child:Text(idleSecondsLabel(seconds)))])),
+        ListTile(key:const ValueKey('tm-extra-folders'),contentPadding:EdgeInsets.zero,title:const Text('추가 폴더 (이동식·네트워크)'),subtitle:const Text('파일 이름 검색에만 더합니다.'),trailing:const Icon(Icons.chevron_right),onTap:_editExtraFolders),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('저장'))],
     )));
     if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds);
+  }
+  Future<void> _editExtraFolders() async {
+    await showDialog<void>(context:context,builder:(context)=>ExtraFoldersDialog(api:_api,settings:Map<String,Object?>.from(_settings ?? {}),save:(next) async {
+      try {
+        final response=await _api.command('settings_set',next);
+        if(response['ok']!=true) return (settings:null,error:'${response['message'] ?? '설정을 저장하지 못했습니다.'}');
+        final saved=Map<String,Object?>.from(response['settings'] as Map);
+        if(mounted) setState(()=>_settings=saved);
+        return (settings:saved,error:null);
+      } catch (_) { return (settings:null,error:'설정을 저장하지 못했습니다. 앱 연결을 확인해 주세요.'); }
+    }));
   }
   Future<void> _addRoot() async {
     final path=await getDirectoryPath(); if(path==null||!mounted)return;
@@ -1593,7 +1606,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                                   children: [
                                     SizedBox(
                                       width: _fileColumnWidths['name'] ?? 100,
-                                      child: Text(item.name, overflow: TextOverflow.ellipsis),
+                                      child: Text(item.offline ? '[오프라인] ${item.name}' : item.name, overflow: TextOverflow.ellipsis),
                                     ),
                                     const SizedBox(width: 12),
                                     SizedBox(

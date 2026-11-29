@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +31,7 @@ from docfit_core.timemachine.related_query import parse_related_query
 from docfit_core.timemachine.rules import DEFAULT_EXTENSIONS, EXCLUDED_DIRS, IMAGE_EXTENSIONS, KINDS, Rules, SUPPORTED_EXTENSIONS, excluded_name
 from docfit_core.timemachine.scan import default_roots, scan_roots
 from docfit_core.timemachine.store import Store
-from . import file_name_index
+from . import extra_name_folders, file_name_index
 from .idle_gate import DEFAULT_IDLE_SECONDS, clamp_idle_seconds
 from .kagent_client import KAgentClient, data_dir
 from .kfind_client import KfindClient, KfindError
@@ -45,6 +46,7 @@ THUMBNAIL_TIME_LIMIT = 5.0
 CONTENT_IDLE_JOB = "timemachine-content"
 CONTENT_IDLE_EVERY_SECONDS = 1800
 RECOVERY_SEED_DELAY_SECONDS = 30
+EXTRA_OPEN_SECONDS = 5.0       # 추가 폴더의 결과를 열기 전 확인에 기다리는 시간
 
 
 ALLOWED_FEATURES = frozenset(("rename_batch", "convert", "document_edit"))
@@ -55,7 +57,7 @@ class TimemachineService:
                  revealer=None, scanner=scan_roots, thumb_dir=None, feature_api=None,
                  developer_mode=None, idle_scheduler=None, kfind_client=None, search_engine_provider=None,
                  search_backend_mode_provider=None,
-                 search_backend: SearchBackend | None = None, unified_host=None):
+                 search_backend: SearchBackend | None = None, unified_host=None, extra_folders=None):
         self.unified_host = unified_host if unified_host is not None else UnifiedSearchHost()
         self.search_engine_provider = search_engine_provider
         self.search_backend_mode_provider = search_backend_mode_provider
@@ -104,6 +106,9 @@ class TimemachineService:
         self._content_idle_ctx = None
         self.content_work_busy = None
         self._settings = self._load_settings()
+        # 추가 폴더(이동식·네트워크) 파일명 색인: 이 프로세스(사용자 권한)에서만. 목록이 없으면 스레드도 없다.
+        self.extra_folders = extra_folders if extra_folders is not None else extra_name_folders.ExtraNameFolders()
+        self._configure_extra_folders()
         # 쉬는 시간 색인(IDLE1): 스케줄러가 주어졌을 때만(앱). 시험·다른 진입점은 예전처럼 곧바로 자동 재색인.
         self.idle_scheduler = idle_scheduler
         if idle_scheduler is not None:
@@ -497,6 +502,7 @@ class TimemachineService:
             if worker and worker.ident is not None and worker is not threading.current_thread():
                 worker.join()
         self.unified_host.close()
+        self.extra_folders.close()
         self.kfind.close()
         close_backend = getattr(self.search_backend, "close", None)
         if close_backend:
@@ -788,7 +794,9 @@ class TimemachineService:
             extensions = self._validate_extensions(data.get("extensions", list(DEFAULT_EXTENSIONS)))
             rust_content_index = data.get("rust_content_index", True)
             if type(rust_content_index) is not bool: raise ValueError("settings")
-            return {"roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
+            extra = self._stored_extra_folders(data.get("extra_name_folders"))
+            return {**({"extra_name_folders": extra} if extra else {}),
+                    "roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                     "search_engine": data.get("search_engine", "kfind") if data.get("search_engine") in {"legacy", "kfind", "shadow"} else "kfind",
                     "rust_content_index": rust_content_index, "unified_view": data.get("unified_view") is True,
                     **self._idle_values(data, defaults)}
@@ -862,6 +870,45 @@ class TimemachineService:
         return result
 
     @staticmethod
+    def _stored_extra_folders(values):
+        result, seen = [], set()
+        for raw in values if isinstance(values, list) else []:
+            try:
+                path = extra_name_folders.normalize_folder(raw)
+            except ValueError:
+                continue
+            key = extra_name_folders.folder_key(path)
+            if key not in seen and len(result) < extra_name_folders.MAX_FOLDERS:
+                seen.add(key)
+                result.append(path)
+        return result
+
+    def _validate_extra_folders(self, values):
+        """설정 저장: 새로 넣는 폴더만 열리는지 확인한다(이미 있는 폴더는 연결이 끊겨 있어도 둔다)."""
+        if not isinstance(values, list) or len(values) > extra_name_folders.MAX_FOLDERS:
+            raise ValueError(f"추가 폴더는 최대 {extra_name_folders.MAX_FOLDERS}개까지 지정할 수 있습니다.")
+        known = {extra_name_folders.folder_key(p) for p in self._settings.get("extra_name_folders", [])}
+        result, seen = [], set()
+        for raw in values:
+            path = extra_name_folders.normalize_folder(raw)
+            key = extra_name_folders.folder_key(path)
+            if key in seen:
+                continue
+            if key not in known:
+                extra_name_folders.check_folder(path)
+            seen.add(key)
+            result.append(path)
+        return result
+
+    def _configure_extra_folders(self):
+        # 꺼진 몽땅검색은 네트워크·이동식 드라이브를 훑지 않는다.
+        self.extra_folders.configure(
+            self._settings.get("extra_name_folders", []) if self._settings.get("enabled") else [])
+
+    def _extra_status(self):
+        return {"extra_folders": self.extra_folders.status()} if self._settings.get("extra_name_folders") else {}
+
+    @staticmethod
     def _validate_extensions(values):
         allowed = set(SUPPORTED_EXTENSIONS)
         if not isinstance(values, list) or not values or any(not isinstance(v, str) for v in values):
@@ -928,7 +975,8 @@ class TimemachineService:
         with self._scan_lock:
             scan = dict(self._scan_state, errors=list(self._scan_state["errors"]))
         return {"ok": True, **self._settings, "stats": self.store.stats(),
-                "agent_running": self._agent_running(), "watch": self._watch_mode(), "scan": scan}
+                "agent_running": self._agent_running(), "watch": self._watch_mode(), "scan": scan,
+                **self._extra_status()}
 
     def _watch_mode(self):
         """화면 표시용: 에이전트가 실제로 조사 폴더를 맡았을 때만 'agent'(켜져만 있으면 안 됨)."""
@@ -1179,7 +1227,7 @@ class TimemachineService:
         return {"ok": True, "mode": "query", "items": rows, **self._engine_status()}
 
     def _file_search(self, payload):
-        """이름 찾기: 본문 색인 목록에 kfind 파일명 색인(아직 본문 색인 전인 새 파일)을 보탠다."""
+        """이름 찾기: 본문 색인 목록에 kfind 파일명 색인(아직 본문 색인 전인 새 파일)과 추가 폴더를 보탠다."""
         query, limit = payload.get("query"), payload.get("limit", 500)
         start, end, kinds = payload.get("start"), payload.get("end"), payload.get("kinds")
         if type(limit) is not int or limit < 1:
@@ -1191,7 +1239,7 @@ class TimemachineService:
                                                 kinds=kinds)
         names_query = getattr(self.kfind, "names_query", None)
         if names_query is None or self._search_engine() == "legacy":
-            return items, "skipped"
+            return self._with_extra_folders(query, items, kinds, start, end, limit), "skipped"
 
         def ask(text, timeout):
             return names_query(text, request_id=next(self._kfind_ids), limit=file_name_index.CANDIDATES,
@@ -1200,7 +1248,18 @@ class TimemachineService:
         extra, state = file_name_index.search(
             ask, query, roots=roots, extensions=self._settings["extensions"], kinds=kinds,
             start=start, end=end, seen_paths=[item["path"] for item in items])
-        return file_name_index.merge(items, extra, limit), state
+        merged = file_name_index.merge(items, extra, limit)
+        return self._with_extra_folders(query, merged, kinds, start, end, limit), state
+
+    def _with_extra_folders(self, query, items, kinds, start, end, limit):
+        """추가 폴더의 메모리 목록을 보탠다. 디스크를 건드리지 않아 끊긴 공유 때문에 멈추지 않는다."""
+        if not self._settings.get("extra_name_folders") or not self._settings.get("enabled"):
+            return items
+        words = unicodedata.normalize("NFC", str(query or "")).casefold().split()
+        rows, _ = self.extra_folders.search(
+            words, extensions=self._settings["extensions"], kinds=kinds, start=start, end=end,
+            seen_paths=[item["path"] for item in items if item.get("path")], limit=limit)
+        return file_name_index.merge(items, rows, limit)
 
     def _unified(self, action, payload):
         """통합 보기(파일명 > 위계 > 본문). 기존 3탭의 검색·설정에는 영향을 주지 않는다."""
@@ -1299,6 +1358,11 @@ class TimemachineService:
                         "idle_seconds": idle_seconds, "unified_view": self._settings.get("unified_view", False)}
             if settings["search_engine"] not in {"legacy", "kfind", "shadow"}:
                 raise ValueError("검색 엔진을 확인해 주세요.")
+            # 보내지 않으면 지금 목록을 지킨다. 비어 있으면 키를 두지 않는다(기본 없음).
+            extra = (self._validate_extra_folders(payload["extra_name_folders"])
+                     if "extra_name_folders" in payload else list(self._settings.get("extra_name_folders", [])))
+            if extra:
+                settings["extra_name_folders"] = extra
             with self._settings_lock:
                 old_roots = list(self._settings["roots"])
                 old_engine = self._search_engine()
@@ -1312,10 +1376,13 @@ class TimemachineService:
                     if self._root_key(root) in removed:
                         self.store.drop_root(root)
             self._configure_idle()
+            self._configure_extra_folders()
             agent_ready = self._sync_agent(force=True)
             if enabled and changed:
                 self._start_scan(agent_ready=agent_ready, restart=True)
             return {"ok": True, "settings": dict(settings, roots=list(roots))}
+        if action == "extra_folders_status":
+            return {"ok": True, "extra_folders": self.extra_folders.status()}
         if action == "scan":
             return self._start_scan()
         if action.startswith("unified_"):
@@ -1374,7 +1441,7 @@ class TimemachineService:
             items = [{**item, "folder": os.path.dirname(item["path"]),
                       "kind": "folder" if item.get("is_dir") else rules.kind(item["name"]) or ""} if item.get("path") else item
                      for item in items]
-            return {"ok": True, "items": items, "names_index": names_index}
+            return {"ok": True, "items": items, "names_index": names_index, **self._extra_status()}
         if action == "related_search":
             path = payload.get("path")
             query = payload.get("query")
@@ -1474,6 +1541,10 @@ class TimemachineService:
                 if not isinstance(path, str) or not path or not os.path.isabs(path):
                     raise ValueError("파일 항목을 확인해 주세요.")
             if not self._path_in_active_root(path, row.get("root") if row else None):
+                if row is None and self._settings.get("enabled"):
+                    found = self.extra_folders.find(path)
+                    if found is not None:
+                        return self._open_extra(action, path, *found)
                 return self._error("TM_NOT_AVAILABLE", "현재 조사 폴더 안의 문서만 열 수 있습니다.")
             # 정션·심볼릭 링크를 통해 조사 폴더 밖으로 나가는 경로도 거부한다.
             real_path = os.path.realpath(path)
@@ -1515,6 +1586,44 @@ class TimemachineService:
         if action == "send_to_feature":
             return self._send_to_feature(payload.get("feature"), payload.get("ids"))
         return self._error("NOT_AVAILABLE", "지원하지 않는 몽땅검색 명령입니다.")
+
+    def _open_extra(self, action, path, root, offline, is_folder):
+        """추가 폴더의 검색 결과 열기. 조사 폴더와 같은 검사를 하되 응답 없는 공유에서 멈추지 않게 시간을 둔다."""
+        if offline:
+            return self._error("TM_OFFLINE", "연결이 끊긴 폴더입니다. 연결한 뒤 다시 열어 주세요.")
+        rules = Rules()
+        parts = Path(os.path.relpath(path, root)).parts
+        name = Path(path).name
+        if any(rules.skip_dir(part) for part in (parts if is_folder else parts[:-1])) or (
+                not is_folder and (rules.kind(name) not in KINDS or rules.skip_file(name))):
+            return self._error("TM_NOT_AVAILABLE", "지원하지 않는 파일입니다.")
+        checked = []
+
+        def check():
+            try:
+                # 정션·심볼릭 링크를 통해 추가 폴더 밖으로 나가는 경로는 거부한다.
+                inside = self._real_path_under_root(os.path.realpath(path), os.path.realpath(root))
+                checked.append((inside, os.path.isdir(path) if is_folder else os.path.isfile(path)))
+            except (OSError, ValueError):
+                checked.append((True, False))
+
+        worker = threading.Thread(target=check, name="extra-folder-open", daemon=True)
+        worker.start()
+        worker.join(EXTRA_OPEN_SECONDS)
+        if not checked:
+            return self._error("TM_OFFLINE", "폴더가 응답하지 않습니다. 연결을 확인해 주세요.")
+        inside, exists = checked[0]
+        if not inside:
+            return self._error("TM_NOT_AVAILABLE", "추가 폴더 밖으로 연결된 문서입니다.")
+        if not exists:
+            return self._error("TM_MISSING", "파일이 존재하지 않습니다. 이동하거나 삭제했는지 확인해 주세요.")
+        try:
+            (self.opener if action == "open" else self.revealer)(path)
+        except Exception as exc:
+            logging.getLogger(__name__).exception("몽땅검색 파일 작업 실패")
+            return self._error("TM_OPEN_FAILED" if action == "open" else "TM_REVEAL_FAILED",
+                               f"파일을 열지 못했습니다: {exc}" if action == "open" else f"폴더를 열지 못했습니다: {exc}")
+        return {"ok": True}
 
     def _send_to_feature(self, feature, file_ids):
         if feature not in ALLOWED_FEATURES:
