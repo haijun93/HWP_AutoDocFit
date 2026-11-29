@@ -1266,7 +1266,14 @@ class ContentSearchIndex:
         else:
             self._batch_flush_if_due(count=1)
 
-    def index_file(self, path):
+    def flush(self):
+        """묶음 중에 미뤄 둔 커밋을 지금 한다(다른 프로세스에 쓰기 차례를 넘기기 전)."""
+        with self._lock:
+            if not self._closed and self.db.in_transaction:
+                self.db.commit()
+
+    def index_file(self, path, *, keep_on_error=False):
+        """파일 하나를 색인한다. keep_on_error: 추출에 실패해도 앞선 색인을 지우지 않는다(잠긴·저장 중인 파일)."""
         path = os.path.abspath(os.fspath(path))
         from .rules import excluded_name
         if excluded_name(os.path.basename(path)):
@@ -1343,7 +1350,8 @@ class ContentSearchIndex:
             return {"indexed": True, "error": None}
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
-            if not os.path.isfile(path):  # 읽는 도중에 끊김: 앞서 색인한 본문을 지우지 않는다.
+            # 읽는 도중에 끊김: 앞서 색인한 본문을 지우지 않는다.
+            if keep_on_error or not os.path.isfile(path):
                 return {"indexed": False, "error": reason}
             with self._lock:
                 self._ensure_paragraph_map()

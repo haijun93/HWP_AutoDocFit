@@ -66,6 +66,8 @@ Type: filesandordirs; Name: "{app}"
 Type: filesandordirs; Name: "{commonappdata}\HwpAutoDocFit\index"
 Type: filesandordirs; Name: "{localappdata}\HwpAutoDocFit\kfind"
 Type: filesandordirs; Name: "{localappdata}\HwpAutoDocFit\index"
+; 실시간 색인의 상태·잠금 파일만(본문 색인 자체는 사용자 자료로 남긴다).
+Type: filesandordirs; Name: "{localappdata}\HwpAutoDocFit\kagent\realtime-index"
 
 [Registry]
 Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.hwp\shell\HwpAutoDocFit"; Flags: dontcreatekey uninsdeletekey
@@ -84,6 +86,8 @@ Root: HKCU; Subkey: "Software\Classes\SystemFileAssociations\.jpeg\shell\Mongtta
 
 ; 사이드바 '로그온 때 시작'(사이드바 오른쪽 메뉴에서만 켠다, 기본 꺼짐). 제거 때 값만 지운다.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "HwpAutoDocFitSidebar"; Flags: dontcreatekey uninsdeletevalue
+; 실시간 색인 상주 작업(설정에서 켤 때만 등록, 기본 꺼짐). 제거 때 이 값만 지운다.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "HwpAutoDocFit.RealtimeIndex"; Flags: dontcreatekey uninsdeletevalue
 
 [Code]
 // 설치 기록(INSTALL1, 2026-11-22): 설치·정리 단계의 결과를 %LOCALAPPDATA%\HwpAutoDocFit\logs\install.log에 덧붙인다.
@@ -287,6 +291,29 @@ begin
   RenamedCount := 0;
 end;
 
+// 실시간 색인 상주 작업(HWP_AutoDocFit.exe --realtime-index)은 창이 없다. 앱과 이름이 같아 강제 종료하지 않고
+// 종료 요청 파일을 쓴 뒤 이름 있는 뮤텍스가 사라지길 기다린다.
+procedure StopRealtimeIndex;
+var
+  Folder: String;
+  I: Integer;
+begin
+  if not CheckForMutexes('HwpAutoDocFit.RealtimeIndex') then
+    Exit;
+  Folder := ExpandConstant('{localappdata}\HwpAutoDocFit\kagent\realtime-index');
+  SaveStringToFile(Folder + '\stop', 'stop', False);
+  I := 0;
+  while CheckForMutexes('HwpAutoDocFit.RealtimeIndex') and (I < 60) do
+  begin
+    Sleep(500);
+    I := I + 1;
+  end;
+  if CheckForMutexes('HwpAutoDocFit.RealtimeIndex') then
+    InstallLog('실시간 색인 작업이 30초 안에 끝나지 않음')
+  else
+    InstallLog('실시간 색인 작업 종료 확인');
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   InstallLog('설치 준비 시작');
@@ -301,6 +328,7 @@ begin
     Result := '열려 있는 창을 닫지 않아 설치를 중단했습니다. 작업을 저장하고 창을 닫은 뒤 다시 실행해 주세요.';
     Exit;
   end;
+  StopRealtimeIndex;
   StopHelper('kagent.exe');
   StopHelper('klib.exe');
   StopHelper('kvf.exe');
@@ -431,6 +459,8 @@ end;
 function InitializeUninstall: Boolean;
 begin
   Result := CloseAppWindows(ExpandConstant('{app}\_internal\resources\sidebar.exe'), ExpandConstant('{app}'), UninstallSilent);
+  if Result then
+    StopRealtimeIndex;
 end;
 
 // 설정에서 관리자 서비스(HwpAutoDocFit.Index)를 설치했다면 서비스가 {app} 안의 kfind.exe를 가리킨다.

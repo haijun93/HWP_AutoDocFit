@@ -215,6 +215,16 @@ if __name__ == "__main__" and _selftest_sys.argv[1:2] == ["--native-tasks"]:
     from docfit_app.native_tasks import main as _native_tasks_main
     raise SystemExit(_native_tasks_main(_selftest_sys.argv[2:]))
 
+# 실시간 본문 색인 상주 작업(--realtime-index, RTBODY1): Tk·COM 을 올리지 않는다.
+if __name__ == "__main__" and _selftest_sys.argv[1:2] == ["--realtime-index"]:
+    try:
+        import pyi_splash
+        pyi_splash.close()
+    except Exception:
+        pass
+    from docfit_app.realtime_index import main as _realtime_main
+    raise SystemExit(_realtime_main(_selftest_sys.argv[1:]))
+
 if __name__ == "__main__" and "--self-test" in _selftest_sys.argv:
     from docfit_app.self_test import check as _packaging_check, finish as _packaging_finish
     _packaging_result = _packaging_check()

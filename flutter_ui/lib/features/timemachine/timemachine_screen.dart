@@ -11,6 +11,7 @@ import '../../core/api/abbreviation_api.dart' show ApiCall;
 import '../../core/hierarchy_ffi.dart';
 import '../../core/instant_search.dart';
 import 'idle_indexing_status.dart';
+import 'realtime_index_tile.dart';
 import 'search_engine_status.dart';
 import 'timemachine_colors.dart';
 import '../../core/theme/app_theme.dart';
@@ -966,6 +967,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     var idleIndexing = _settings?['idle_indexing'] != false;
     var idleSeconds = (_settings?['idle_seconds'] as num?)?.toInt() ?? 120;
     final secondsChoices = {...idleSecondsChoices, idleSeconds}.toList()..sort();
+    var realtime = _settings?['realtime_index'] == true;
     final saved=await showDialog<bool>(context:context,builder:(context)=>StatefulBuilder(builder:(context,update)=>AlertDialog(
       title:const Text('적용 확장자'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -975,11 +977,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         ListTile(contentPadding:EdgeInsets.zero,title:const Text('쉬는 시간 기준'),subtitle:const Text('키보드·마우스 입력이 없는 시간'),
           trailing:DropdownButton<int>(key:const ValueKey('tm-idle-seconds'),value:idleSeconds,onChanged:idleIndexing?(value){if(value!=null)update(()=>idleSeconds=value);}:null,
             items:[for(final seconds in secondsChoices) DropdownMenuItem(value:seconds,child:Text(idleSecondsLabel(seconds)))])),
+        RealtimeIndexTile(api:_api,value:realtime,onChanged:(value)=>update(()=>realtime=value)),
         ListTile(key:const ValueKey('tm-extra-folders'),contentPadding:EdgeInsets.zero,title:const Text('추가 폴더 (이동식·네트워크)'),subtitle:const Text('파일 이름 검색에만 더합니다.'),trailing:const Icon(Icons.chevron_right),onTap:_editExtraFolders),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('저장'))],
     )));
-    if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds);
+    if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds..['realtime_index']=realtime);
   }
   Future<void> _editExtraFolders() async {
     await showDialog<void>(context:context,builder:(context)=>ExtraFoldersDialog(api:_api,settings:Map<String,Object?>.from(_settings ?? {}),save:(next) async {

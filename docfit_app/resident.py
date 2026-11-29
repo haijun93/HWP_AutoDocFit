@@ -1,6 +1,6 @@
 """상주 작업의 주인. 두 곳에서만 부른다.
 
-  보통 앱(run_webview)      : `start_app_pipe`·`upgrade_helpers`·`sync_search`
+  보통 앱(run_webview)      : `start_app_pipe`·`upgrade_helpers`·`sync_search`·`sync_realtime`
   사이드바만 쓸 때(`--resident`): 화면·Tk·COM 없는 프로세스 하나가 `main` 에서 맡는다. 사이드바가 띄우고,
                                사이드바가 끝나면 함께 끝난다(설치 전 안전 종료가 따로 할 일이 없다).
 
@@ -66,6 +66,27 @@ def sync_search(read_settings):
         sync_in_background(bool(read_settings().get(SETTING_KEY, True)))
     except Exception:
         _log.exception("몽땅검색 점검 시작 실패")
+
+
+def sync_realtime(folder=None, content_db=None):
+    """실시간 색인(기본 끔): 켜져 있으면 상주 작업을 다시 띄운다. 설정을 못 읽으면 아무것도 바꾸지 않는다."""
+    def work():
+        try:
+            from docfit_app.kagent_client import data_dir
+            from docfit_app.realtime_control import RealtimeControl
+            from docfit_app.realtime_lock import folder_for
+            from docfit_app.sidebar_launch import _data_folder
+            from docfit_app.timemachine_service import TimemachineService
+            settings = TimemachineService.read_settings_file(Path(folder or _data_folder()) / 'timemachine.json')
+            if settings is not None:
+                database = content_db or data_dir() / 'timeline-content.sqlite'
+                RealtimeControl(folder_for(database)).sync(bool(settings.get('realtime_index')))
+        except Exception:
+            _log.warning("실시간 색인 점검 실패", exc_info=True)
+
+    thread = threading.Thread(target=work, name="realtime-sync", daemon=True)
+    thread.start()
+    return thread
 
 
 def write_notice(folder, state):
@@ -175,6 +196,7 @@ def main(arguments, version, *, api=None, folder=None, service_factory=None, clo
             _log.warning("우클릭 메뉴 갱신 실패", exc_info=True)
         threads = upgrade_helpers()
         sync_search(lambda: _read_settings(folder))
+        sync_realtime(folder)
     start_app_pipe(open_photo_edit)
 
     if service_factory is None:

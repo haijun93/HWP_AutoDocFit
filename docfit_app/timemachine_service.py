@@ -32,7 +32,8 @@ from docfit_core.timemachine.related_query import parse_related_query
 from docfit_core.timemachine.rules import DEFAULT_EXTENSIONS, EXCLUDED_DIRS, IMAGE_EXTENSIONS, KINDS, Rules, SUPPORTED_EXTENSIONS, excluded_name
 from docfit_core.timemachine.scan import default_roots, listable, scan_roots
 from docfit_core.timemachine.store import Store
-from . import extra_name_folders, file_name_index
+from . import extra_name_folders, file_name_index, realtime_lock
+from .realtime_control import RealtimeControl
 from .idle_gate import DEFAULT_IDLE_SECONDS, clamp_idle_seconds
 from .kagent_client import KAgentClient, data_dir
 from .kfind_client import KfindClient, KfindError
@@ -61,7 +62,8 @@ class TimemachineService:
                  revealer=None, scanner=scan_roots, thumb_dir=None, feature_api=None,
                  developer_mode=None, idle_scheduler=None, kfind_client=None, search_engine_provider=None,
                  search_backend_mode_provider=None,
-                 search_backend: SearchBackend | None = None, unified_host=None, extra_folders=None):
+                 search_backend: SearchBackend | None = None, unified_host=None, extra_folders=None,
+                 realtime=None):
         self.unified_host = unified_host if unified_host is not None else UnifiedSearchHost()
         self.search_engine_provider = search_engine_provider
         self.search_backend_mode_provider = search_backend_mode_provider
@@ -73,6 +75,10 @@ class TimemachineService:
         content_db = (Path(db_path).with_suffix(".content.sqlite") if db_path else data_dir() / "timeline-content.sqlite")
         self.content_index = ContentSearchIndex(content_db)
         self._content_db = content_db
+        # 실시간 색인 상주 작업(RTBODY1): 켜져 있을 때만 쓰기 차례를 맞춘다.
+        self._write_lock = realtime_lock.ContentWriteLock(realtime_lock.folder_for(content_db))
+        self._leases = threading.local()
+        self.realtime = realtime if realtime is not None else RealtimeControl(realtime_lock.folder_for(content_db))
         self.search_backend = search_backend if search_backend is not None else ModeSearchBackend(
             SqliteBackend(self.content_index),
             RustBackend(executable=find_klib_executable(), index_dir=data_dir() / "timemachine-tantivy"),
@@ -196,7 +202,8 @@ class TimemachineService:
     def _reveal_file(path):
         subprocess.Popen(["explorer", "/select," + path])
 
-    def _defaults(self):
+    @classmethod
+    def _defaults(cls):
         return {"roots": default_roots(), "time_mode": "max", "enabled": False, "extensions": list(DEFAULT_EXTENSIONS), "rust_content_index": True,
                 "search_engine": "kfind",
                 "search_backend_mode": "sqlite", "unified_view": False,
@@ -229,6 +236,30 @@ class TimemachineService:
             bundle = {**state, "requested_engine": requested, "connection": connection,
                       "transition": transition}
             return {**bundle, "search_engine_status": bundle}
+
+    def _write_lease(self):
+        active = bool(getattr(self, "_settings", {}).get("realtime_index"))
+        return realtime_lock.AppWriteLease(self._write_lock if active else None, self.content_index.flush)
+
+    def _lease_pause_point(self, will_wait=False):
+        lease = getattr(self._leases, "current", None)
+        if lease is not None:
+            lease.pause_point(will_wait)
+
+    def _lease_hold(self, cancel_event):
+        lease = getattr(self._leases, "current", None)
+        return lease is None or lease.hold(cancel_event)
+
+    def _follow_realtime_generation(self, current):
+        """검색 서비스 세대 변화가 실시간 색인 작업이 보낸 것뿐이면 따라간다(모든 문서를 다시 보내지 않게)."""
+        if not self._settings.get("realtime_index") or self._kfind_generation in (None, current):
+            return
+        try:
+            data = json.loads((self._write_lock.folder / "kfind_gen.json").read_text(encoding="utf-8"))
+            if data["to"] == current and data["from"] <= self._kfind_generation <= current:
+                self._kfind_generation = current
+        except (OSError, ValueError, KeyError, TypeError):
+            return
 
     def _kfind_sync(self, path, result):
         """색인/위계/삭제 후 동기화 대기열. legacy에서는 연결·대기열 모두 건드리지 않는다."""
@@ -274,6 +305,7 @@ class TimemachineService:
             except (TypeError, ValueError):
                 doc_count = None
             generation = initial_status.get("generation")
+            self._follow_realtime_generation(generation)
             generation_changed = (self._kfind_generation is not None and generation != self._kfind_generation)
             is_recovery = self._kfind_recovery_requested or (bool(paths) and doc_count == 0)
             path_keys = {doc_key(path=p) for p in paths}
@@ -292,6 +324,7 @@ class TimemachineService:
             for idx, path in enumerate(paths):
                 if cancel_event.is_set() or self._closing:
                     return
+                self._lease_pause_point(self._content_idle_ctx is not None)
                 if is_recovery:
                     if idx > 0:
                         time.sleep(0.01)
@@ -299,6 +332,8 @@ class TimemachineService:
                             return
                 elif self._content_idle_ctx is not None and not self._content_idle_ctx.checkpoint(cancel_event):
                     cancel_event.set()
+                    return
+                if not self._lease_hold(cancel_event):
                     return
                 if self.content_index.stale_hierarchy_paths([path]):
                     self.content_index.relevel_file(path)
@@ -344,12 +379,15 @@ class TimemachineService:
             self._content_cancel = threading.Event()
             self._content_state = self._new_content_state(running=True, phase="kfind_seeding", trigger="auto")
             def run():
+                self._leases.current = self._write_lease()
                 try:
                     self._seed_kfind(self._content_cancel)
                     with self._content_lock:
                         if self._engine_state["corpus"] == "failed":
                             self._content_state["failure_reason"] = self._engine_state["engine_reason"]
                 finally:
+                    self._leases.current.release()
+                    self._leases.current = None
                     self._finish_content_index(self._content_cancel)
             self._content_thread = threading.Thread(target=run, name="kfind-seeding", daemon=True)
             self._content_thread.start()
@@ -558,18 +596,18 @@ class TimemachineService:
             """문서(또는 폴더) 하나를 시작하기 직전. 쉬는 시간 모드면 사용자가 쓰는 동안 여기서 기다린다."""
             if cancel_event.is_set():
                 return False
+            # 멈춰 기다리게 되면(쉬는 시간 양보 등) 먼저 커밋하고 실시간 색인에 차례를 넘긴다.
+            self._lease_pause_point(idle_ctx is not None or self._content_worker_busy())
             while self._content_worker_busy() and not cancel_event.is_set():
                 with self._content_lock:
                     self._content_state.update(yielded=True)
                 cancel_event.wait(0.5)
             with self._content_lock:
                 self._content_state.update(yielded=False)
-            if idle_ctx is None:
-                return True
-            if not idle_ctx.checkpoint(cancel_event):
+            if idle_ctx is not None and not idle_ctx.checkpoint(cancel_event):
                 cancel_event.set()
                 return False
-            return True
+            return self._lease_hold(cancel_event)
 
         def advance():
             nonlocal processed
@@ -580,6 +618,7 @@ class TimemachineService:
                 idle_ctx.progress(processed, total)
 
         rules = Rules(extensions=extensions, extra_extensions=extensions)  # 본문 색인 확장자(예: txt)는 타임라인 종류에 없어도 색인한다
+        lease = self._leases.current = self._write_lease()
         try:
             roots = [root for root in roots if self._check_root(root) != "blocked"]
             rust_paths, python_paths, stale_paths = [], [], []
@@ -660,6 +699,7 @@ class TimemachineService:
                         advance()
             # 취소가 끝나기 전에 건너뛴 파일을 지우지 않도록 색인 완료 후 정리한다.
             if not cancel_event.is_set():
+                lease.hold(cancel_event)
                 for path in stale_paths:
                     if cancel_event.is_set(): break
                     self.search_backend.remove_file(path)
@@ -693,6 +733,11 @@ class TimemachineService:
             with self._content_lock:
                 self._content_state.update(phase="failed", failure_reason=f"{type(exc).__name__}: {exc}")
         finally:
+            try:
+                lease.release()
+                self._leases.current = None
+            except Exception:
+                logging.getLogger(__name__).warning("색인 쓰기 차례를 놓지 못했습니다.", exc_info=True)
             if idle_ctx is not None:
                 idle_ctx.leave_background()  # 우선순위는 스레드 단위라 이 스레드에서 푼다
             self._finish_content_index(cancel_event)
@@ -768,8 +813,9 @@ class TimemachineService:
         with self._content_lock:
             if self._content_state["running"] or (self._content_thread and self._content_thread.is_alive()):
                 return self._error("TM_INDEX_BUSY", "진행 중인 색인을 멈추지 못했습니다. 잠시 뒤 다시 시도해 주세요.")
-        self.content_index.clear()
-        removed, kfind_error = self._clear_kfind_documents()
+        with self._write_lease():
+            self.content_index.clear()
+            removed, kfind_error = self._clear_kfind_documents()
         with self._content_lock:
             self._kfind_synced = False
             self._kfind_recovery_requested = False
@@ -808,9 +854,19 @@ class TimemachineService:
             return self._defaults()
         return self._parse_settings(text)[0]
 
-    def _parse_settings(self, text):
+    @classmethod
+    def read_settings_file(cls, path):
+        """실시간 색인 상주 작업용: 온전히 읽힌 설정만 준다. 없거나 읽지 못하거나 일부가 잘못되면 None."""
+        try:
+            settings, intact = cls._parse_settings(Path(path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError):
+            return None
+        return settings if intact else None
+
+    @classmethod
+    def _parse_settings(cls, text):
         """(설정, 온전한가). 값마다 따로 읽어 하나가 잘못돼도 나머지를 잃지 않는다. 조사 폴더가 열리는지는 보지 않는다."""
-        defaults = self._defaults()
+        defaults = cls._defaults()
         try:
             data = json.loads(text)
         except ValueError:
@@ -830,12 +886,12 @@ class TimemachineService:
         roots, seen = [], set()
         for item in raw or []:
             try:
-                path = self._normalize_root(item)
+                path = cls._normalize_root(item)
             except ValueError:
                 bad.append("roots")
                 continue
-            if self._root_key(path) not in seen:
-                seen.add(self._root_key(path))
+            if cls._root_key(path) not in seen:
+                seen.add(cls._root_key(path))
                 roots.append(path)
         if len(roots) > 20:
             bad.append("roots")
@@ -848,17 +904,19 @@ class TimemachineService:
         known = [v for v in listed if isinstance(v, str) and v.lower().lstrip(".") in SUPPORTED_EXTENSIONS]
         if not known or len(known) != len(listed):
             bad.append("extensions")
-        extensions = self._validate_extensions(known or list(DEFAULT_EXTENSIONS))
+        extensions = cls._validate_extensions(known or list(DEFAULT_EXTENSIONS))
         engine = value("search_engine", lambda v: v in ("legacy", "kfind", "shadow"), "kfind")
         rust_content_index = value("rust_content_index", lambda v: type(v) is bool, True)
         stored_extra = value("extra_name_folders", lambda v: isinstance(v, list), [])
-        extra = self._stored_extra_folders(stored_extra)
+        extra = cls._stored_extra_folders(stored_extra)
         if len(extra) != len(stored_extra):
             bad.append("extra_name_folders")
+        realtime = value("realtime_index", lambda v: type(v) is bool, False)
         settings = {**({"extra_name_folders": extra} if extra else {}),
+                    **({"realtime_index": True} if realtime else {}),
                     "roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                     "search_engine": engine, "rust_content_index": rust_content_index,
-                    "unified_view": data.get("unified_view") is True, **self._idle_values(data, defaults)}
+                    "unified_view": data.get("unified_view") is True, **cls._idle_values(data, defaults)}
         return settings, not bad
 
     @staticmethod
@@ -1138,7 +1196,11 @@ class TimemachineService:
             scan = dict(self._scan_state, errors=list(self._scan_state["errors"]))
         return {"ok": True, **self._settings, "stats": self.store.stats(),
                 "agent_running": self._agent_running(), "watch": self._watch_mode(), "scan": scan,
+                "realtime": self._realtime_status(),
                 **self._offline_status(), **self._extra_status()}
+
+    def _realtime_status(self):
+        return self.realtime.status(bool(self._settings.get("realtime_index")))
 
     def _watch_mode(self):
         """화면 표시용: 에이전트가 실제로 조사 폴더를 맡았을 때만 'agent'(켜져만 있으면 안 됨)."""
@@ -1317,6 +1379,7 @@ class TimemachineService:
                 raise KfindError("legacy_near_filter")
             status = self.kfind.status()
             with self._content_lock:
+                self._follow_realtime_generation(status["generation"])
                 ready = self._kfind_synced and status["generation"] == self._kfind_generation
                 if not ready:
                     self._kfind_synced = False
@@ -1531,6 +1594,14 @@ class TimemachineService:
                      if "extra_name_folders" in payload else list(self._settings.get("extra_name_folders", [])))
             if extra:
                 settings["extra_name_folders"] = extra
+            was_realtime = bool(self._settings.get("realtime_index"))
+            realtime = payload.get("realtime_index", was_realtime)
+            if type(realtime) is not bool:
+                raise ValueError("설정 값을 확인해 주세요.")
+            if realtime and not was_realtime and not self.realtime.supported():
+                raise ValueError("실시간 색인은 설치한 앱에서만 켤 수 있습니다.")
+            if realtime:
+                settings["realtime_index"] = True
             with self._settings_lock:
                 old_roots = list(self._settings["roots"])
                 old_engine = self._search_engine()
@@ -1544,6 +1615,19 @@ class TimemachineService:
                     if self._root_key(root) in removed:
                         self.store.drop_root(root)
                         self._root_states.pop(self._root_key(root), None)
+            if realtime != was_realtime:
+                try:
+                    if realtime:
+                        self.realtime.enable()
+                    else:
+                        self.realtime.disable()
+                except ValueError:
+                    if realtime:  # 켜지 못했으면 켠 것으로 남기지 않는다.
+                        with self._settings_lock:
+                            settings.pop("realtime_index", None)
+                            self._save_settings(settings)
+                            self._settings = settings
+                    raise
             self._probe_roots()
             self._configure_idle()
             self._configure_extra_folders()
@@ -1551,6 +1635,8 @@ class TimemachineService:
             if enabled and changed:
                 self._start_scan(agent_ready=agent_ready, restart=True)
             return {"ok": True, "settings": dict(settings, roots=list(roots), **self._offline_status())}
+        if action == "realtime_status":
+            return {"ok": True, "realtime": self._realtime_status()}
         if action == "extra_folders_status":
             return {"ok": True, "extra_folders": self.extra_folders.status()}
         if action == "scan":
@@ -1566,7 +1652,9 @@ class TimemachineService:
                     any(content_rules.skip_dir(part) for part in self._parts_under_root(path)) or
                     content_rules.skip_file(Path(path).name)):
                 return self._error("INVALID_INPUT", "현재 조사 폴더의 허용된 문서를 선택해 주세요.")
-            result = self.search_backend.index_file(path)
+            with self._write_lease():
+                result = self.search_backend.index_file(path)
+                self.content_index.flush()
             self._kfind_sync(path, result)
             return {"ok": True, **result}
         if action in ("content_index_all", "content_index_start"):
