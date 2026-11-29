@@ -283,6 +283,27 @@ void main() {
     expect(find.text('6C1D56A5.JPG'), findsOneWidget);
   });
 
+  testWidgets('규칙 세트 파일을 읽지 못했으면 불러오기에서 알린다', (tester) async {
+    const warning = '규칙 세트 파일(rulesets.json)의 일부 또는 전부를 읽지 못했습니다.';
+    final backend = _FakeBackend();
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    Future<Object?> api(String method, List<Object?> args) async => args.first == 'ruleset_list'
+        ? {'ok': true, 'rulesets': <Map<String, Object?>>[], 'warning': warning}
+        : backend.call(method, args);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: FileRenameScreen(api: api))));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('rename-advanced')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('규칙 세트'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('규칙 세트 불러오기'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(SimpleDialog), matching: find.text(warning)), findsOneWidget);
+    expect(find.textContaining(warning), findsNWidgets(2)); // 대화상자와 아래 상태 줄
+  });
+
   testWidgets('충돌이 있으면 변경 적용 단추가 꺼진다', (tester) async {
     final backend = _FakeBackend()..conflict = true;
     await _pump(tester, backend);

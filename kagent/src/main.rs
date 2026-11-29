@@ -495,7 +495,11 @@ pub fn capture_plan_json(plan: &[(capture_dirs::Candidate, capture_dirs::FolderS
 
 pub fn save_settings() {
     let s = app().settings.lock().unwrap().clone();
-    let _ = s.save(&settings_path());
+    if let Ok(Some(copy)) = s.save(&settings_path()) {
+        let mut current = app().settings.lock().unwrap();
+        current.health = store::Health::Ok;
+        current.notice = format!("읽지 못한 설정 원본은 {copy} 이름으로 보관했습니다.");
+    }
 }
 
 /// 설정 바꾸기(파이프 `settings_set`·빠른 목록 설정 메뉴 공통): 범위 검사 → 저장 → 보관 한도 정리 →
@@ -504,6 +508,7 @@ pub fn update_settings(new: &json::Value) -> Settings {
     let a = app();
     let snapshot = {
         let mut s = a.settings.lock().unwrap();
+        s.recover(&settings_path());
         s.apply(new);
         s.clone()
     };
@@ -512,6 +517,10 @@ pub fn update_settings(new: &json::Value) -> Settings {
         preview::hide();
     }
     save_settings();
+    let snapshot = {
+        let s = a.settings.lock().unwrap();
+        Settings { health: s.health, notice: s.notice.clone(), ..snapshot }
+    };
     let _ = a.store.lock().unwrap().enforce(&snapshot, now());
     refresh_recent();
     // 잠금을 모두 놓은 뒤 창 스레드의 등록 결과까지 기다린다(타이머·폴링 없음).
@@ -881,6 +890,8 @@ fn tray(hwnd: HWND, op: u32) {
             let hotkey = if app().hotkey_ok.load(Ordering::Relaxed) { hotkey.as_str() } else { "단축키 사용 불가" };
             format!("퀵몽땅클립보드 — 기록 중 ({count}개) · {hotkey}")
         };
+        let tip = if app().settings.lock().unwrap().health == store::Health::Ok { tip }
+                  else { format!("{tip} · 설정 파일 확인 필요") };
         for (i, u) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = u;
         }
@@ -926,7 +937,11 @@ fn tray_menu(hwnd: HWND) {
 pub fn set_paused(hwnd: HWND, paused: bool) {
     PAUSE_UNTIL_MS.store(0, Ordering::Relaxed);
     unsafe { KillTimer(hwnd, TIMER_RESUME) };
-    app().settings.lock().unwrap().paused = paused;
+    {
+        let mut s = app().settings.lock().unwrap();
+        s.recover(&settings_path());
+        s.paused = paused;
+    }
     save_settings();
     set_listening(hwnd, !paused);
     tray(hwnd, NIM_MODIFY);
@@ -1155,7 +1170,15 @@ fn main() {
         Ok(s) => s,
         Err(_) => std::process::exit(2),
     };
-    let settings = Settings::load(&format!("{dir}\\settings.json"));
+    let mut settings = Settings::load(&format!("{dir}\\settings.json"));
+    // 로그인 직후 백신·동기화 도구가 잠깐 잡고 있는 경우를 기다린다(그래도 못 열면 파일은 건드리지 않는다).
+    for _ in 0..10 {
+        if settings.health != store::Health::Unread {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        settings.recover(&format!("{dir}\\settings.json"));
+    }
     let (tx, rx) = channel();
     let (tl_tx, tl_rx) = channel();
     let _ = APP.set(App {
