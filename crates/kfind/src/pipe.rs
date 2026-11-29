@@ -1004,7 +1004,7 @@ async fn run_bound_mode_with(
     }
     clients.abort_all();
     while clients.join_next().await.is_some() {}
-    handler.names().stop_followers();
+    handler.names().shutdown();
     Ok(())
 }
 #[cfg(test)]
