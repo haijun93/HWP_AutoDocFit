@@ -289,6 +289,8 @@ class _KClipPanelState extends State<KClipPanel> {
   Map settings = const {};
   /// 에이전트가 settings.json 을 온전히 읽지 못했을 때의 안내(없으면 빈 글).
   String settingsNotice = '';
+  /// 에이전트가 설정을 믿을 수 없어 기록을 멈췄는지(settings_get 의 recording_halted, 읽기 전에는 null).
+  bool? recordingHalted;
   /// 자동 인식한 화면캡처 폴더(에이전트 settings_get의 capture_dirs: 경로·출처·상태).
   List<Map> captureDirs = const [];
   bool consent = false;
@@ -462,6 +464,7 @@ class _KClipPanelState extends State<KClipPanel> {
         settings = (conf['settings'] as Map?) ?? const {};
         captureDirs = [for (final d in (conf['capture_dirs'] as List? ?? const [])) if (d is Map) d];
         settingsNotice = '${conf['settings_notice'] ?? ''}';
+        recordingHalted = conf['recording_halted'] as bool?;
       });
     }
   }
@@ -1107,6 +1110,10 @@ class _KClipPanelState extends State<KClipPanel> {
 
   Widget _on(BuildContext context) {
     final paused = agent['paused'] == true;
+    final halted = recordingHalted ?? agent['recording_halted'] == true;
+    final notice = settingsNotice.isNotEmpty || !halted
+        ? settingsNotice
+        : '설정을 읽지 못해 기록을 멈췄습니다. settings.json 을 고치거나 지우세요.';
     final hotkeyOk = agent['hotkey_ok'] != false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1118,12 +1125,16 @@ class _KClipPanelState extends State<KClipPanel> {
           children: [
             Chip(
               avatar: Icon(
-                paused ? Icons.pause_circle_outline : Icons.fiber_manual_record,
+                halted
+                    ? Icons.error_outline
+                    : paused ? Icons.pause_circle_outline : Icons.fiber_manual_record,
                 size: 16,
-                color: paused ? null : KclipColors.of(context).recording,
+                color: halted
+                    ? Theme.of(context).colorScheme.error
+                    : paused ? null : KclipColors.of(context).recording,
               ),
               label: Text(
-                paused ? '일시정지' : '기록 중 · ${agent['items'] ?? items.length}개',
+                halted ? '기록 멈춤' : paused ? '일시정지' : '기록 중 · ${agent['items'] ?? items.length}개',
               ),
             ),
             Tooltip(
@@ -1169,8 +1180,8 @@ class _KClipPanelState extends State<KClipPanel> {
             ),
           ],
         ),
-        if (settingsNotice.isNotEmpty)
-          Text(settingsNotice, key: const ValueKey('kclip-settings-notice'),
+        if (notice.isNotEmpty)
+          Text(notice, key: const ValueKey('kclip-settings-notice'),
               style: TextStyle(color: Theme.of(context).colorScheme.error)),
         const SizedBox(height: 4),
         if (!hotkeyMode) _settings(context),
