@@ -16,6 +16,8 @@ mod index;
 #[cfg(windows)]
 pub mod live;
 #[cfg(windows)]
+pub mod meta;
+#[cfg(windows)]
 pub mod ntfs;
 pub mod query;
 pub mod seg;
@@ -31,7 +33,7 @@ pub use live::{LiveTree, Op};
 pub use index::{HeapBreakdown, NONE, Names, RecMap, View, flag};
 pub use query::{Hit, Options, Query, Results, Searcher, Sort, parse};
 pub use seg::NamesSeg;
-pub use source::{Change, ChangeKind};
+pub use source::{Change, ChangeKind, EntryMeta};
 
 /// 엔진 오류.
 #[derive(Debug)]

@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crate::build::Builder;
-use crate::source::{Change, ChangeKind, attr, rec_of};
+use crate::source::{Change, ChangeKind, EntryMeta, attr, rec_of};
 
 /// 없음(부모 없음·레코드 없음).
 pub const NONE: u32 = u32::MAX;
@@ -722,6 +722,77 @@ impl Names {
         }
         self.generation += 1;
         true
+    }
+
+    /// 크기·고친 시각을 뒤채울 폴더(살아 있는 자식이 있는 폴더)의 레코드 번호. 색인 순서(DFS)대로 준다.
+    /// 온라인 전용 표지 폴더는 목록을 열면 클라우드에서 가져올 수 있어 뺀다.
+    pub fn meta_dirs(&self, vol: u16) -> Vec<u64> {
+        let Some(volume) = self.vols.get(vol as usize) else {
+            return Vec::new();
+        };
+        let v = self.view();
+        let mut has_child = vec![false; self.len()];
+        for i in 0..self.len() as u32 {
+            if v.is_live(i) {
+                let p = v.parent_of(i);
+                if p != NONE {
+                    has_child[p as usize] = true;
+                }
+            }
+        }
+        let want = flag::DIR | flag::DELETED | flag::CLOUD_ONLY;
+        let mut dirs: Vec<(u32, u64)> = volume
+            .recmap
+            .iter()
+            .enumerate()
+            .filter(|&(_, i)| i != NONE && has_child[i as usize] && v.flags[i as usize] & want == flag::DIR)
+            .map(|(rec, i)| (i, rec as u64))
+            .collect();
+        dirs.sort_unstable();
+        dirs.into_iter().map(|(_, rec)| rec).collect()
+    }
+
+    /// 레코드 번호로 살아 있는 폴더의 전체 경로.
+    pub fn dir_path_of(&self, vol: u16, rec: u64) -> Option<String> {
+        let i = self.lookup(vol, rec_of(rec));
+        let v = self.view();
+        (i != NONE && v.flags[i as usize] & (flag::DIR | flag::DELETED) == flag::DIR).then(|| v.full_path(i))
+    }
+
+    /// 폴더 `dir_rec`의 목록으로 **모르는** 크기·고친 시각만 채운다(USN이 먼저 적은 값은 두고, 그 폴더의
+    /// 자식이 아닌 항목은 건드리지 않는다). 채운 항목 수를 돌려준다.
+    /// 일치 집합은 달라지지 않아 세대를 올리지 않는다(정렬 열쇠는 질의마다 다시 계산한다).
+    pub fn fill_meta(&mut self, vol: u16, dir_rec: u64, items: &[EntryMeta]) -> usize {
+        let dir = self.lookup(vol, rec_of(dir_rec));
+        if dir == NONE || self.flags[dir as usize] & flag::DELETED != 0 {
+            return 0;
+        }
+        let mut filled = 0;
+        for e in items {
+            let i = self.lookup(vol, rec_of(e.rec));
+            if i == NONE || i == dir {
+                continue;
+            }
+            let o = i as usize;
+            let is_dir = self.flags[o] & flag::DIR != 0;
+            if self.flags[o] & flag::DELETED != 0
+                || is_dir != (e.attrs & attr::DIRECTORY != 0)
+                || self.view().parent_of(i) != dir
+            {
+                continue;
+            }
+            let mut changed = false;
+            if !is_dir && self.size[o] == SIZE_UNKNOWN {
+                self.size[o] = e.size;
+                changed = true;
+            }
+            if self.mtime[o] == TIME_UNKNOWN {
+                self.mtime[o] = e.mtime;
+                changed = true;
+            }
+            filled += usize::from(changed);
+        }
+        filled
     }
 
     /// 지우기. 바뀌었으면 true.

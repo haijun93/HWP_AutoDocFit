@@ -140,6 +140,8 @@ pub(super) struct Sources {
     pub(super) usn: Vec<JoinHandle<()>>,
     watcher: Option<Arc<Watcher>>,
     applier: Option<JoinHandle<()>>,
+    /// 크기·고친 시각 뒤채움(`names/meta.rs`).
+    meta: Option<JoinHandle<()>>,
 }
 
 /// 만들기 전에 감시를 걸어 둔 순회 뿌리(순회하는 동안의 변경을 놓치지 않게).
@@ -213,6 +215,9 @@ impl NamesService {
         if let Some(h) = s.applier {
             let _ = h.join();
         }
+        if let Some(h) = s.meta {
+            cancel_and_join(h);
+        }
     }
 
     /// 새 색인의 원천을 띄운다(`lifecycle`을 쥔 채, 앞 원천을 멈춘 뒤).
@@ -222,6 +227,7 @@ impl NamesService {
         journals: Vec<(u16, char, Journal)>,
         watcher: Option<Watcher>,
         roots: Vec<WatchRoot>,
+        meta_vols: Vec<u16>,
     ) {
         let mut s = Sources::default();
         for (vol, letter, j) in journals {
@@ -248,6 +254,7 @@ impl NamesService {
                 Err(e) => self.note(format!("watch: {e}")),
             }
         }
+        s.meta = self.start_meta(meta_vols, s.stop.clone());
         *self.sources.lock().unwrap_or_else(|e| e.into_inner()) = s;
     }
 
