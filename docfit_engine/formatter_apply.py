@@ -1453,6 +1453,11 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
                 nonlocal _xml_내어쓰기_기준쌍, _xml_내어쓰기_기준확인, _xml_부연_부모
                 # 컨트롤 문단도 위계 상태에는 포함한다. 그 문단의 실제 서식은 COM에 맡긴다.
                 readable = _문단_본문글(paragraph) if text is None else text
+                번호_빈칸 = scheme.official_indent(readable) if scheme and 표준서식_기호_사용 else None
+                if 번호_빈칸 is not None:
+                    # 공문 번호 문단: 글자·문단 모양은 두고 앞 빈칸만 편람의 2타 들여쓰기로 맞춘다.
+                    _xml_부연_부모 = None
+                    return None if text is None else ParagraphStyle(text=' ' * 번호_빈칸 + text.lstrip())
                 if scheme and scheme.is_excluded(readable):
                     _xml_부연_부모 = None
                     return None
@@ -1635,7 +1640,8 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
                 try:
                     연속줄 = align_hwpx_in_place(
                         target, original=source,
-                        rules=(globals().get('표준서식_설정') or {}).get('내어쓰기_규칙') or {})
+                        rules=(globals().get('표준서식_설정') or {}).get('내어쓰기_규칙') or {},
+                        independent=lambda value: scheme.official_indent(value) is not None)
                 except Exception as error:
                     로그(f'[연속 줄 맞춤] 건너뜀({type(error).__name__}: {error})')
                     연속줄 = set()
@@ -1721,6 +1727,16 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
                 return
 
             scheme = globals().get('활성_항목기호_체계')
+            번호_빈칸 = scheme.official_indent(text) if scheme and 표준서식_기호_사용 else None
+            if 번호_빈칸 is not None and hwp.GetPos()[0] == 0:
+                들여쓰기_공백_맞추기(번호_빈칸)
+                if 표준서식_내어쓰기_사용 and not 최종_내어쓰기_예정:
+                    hwp_run("MoveParaBegin")
+                    위치 = hwp.GetPos()
+                    현재_text = 현재문단_텍스트()
+                    if 문단_내어쓰기_기준_오프셋(현재_text) is not None:
+                        문단_내어쓰기_적용(위치, 현재_text)
+                return
             통일텍스트 = text if scheme and scheme.canonical(text) else normalize_leading_dot(text)
             if 통일텍스트 != text:
                 시작 = hwp.GetPos()
@@ -2133,6 +2149,10 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
                 if text and text.strip():
                     자체_기호_매칭 = 표준서식_기호규칙_찾기(text) if 표준서식_기호_사용 else None
 
+                    scheme = globals().get('활성_항목기호_체계')
+                    if scheme and scheme.official_indent(text) is not None:
+                        # 공문 번호도 문서 구조다(뒤의 보통 줄을 제목·일자로 보지 않는다).
+                        구조_시작됨 = True
                     if (
                         not 자체_기호_매칭
                         and 활성_세트_들여쓰기 is not None

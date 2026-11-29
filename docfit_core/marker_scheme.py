@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 import re
 import unicodedata
 
-from .attachment_block import find_blocks
+from .attachment_block import find_blocks, is_start
 
 
 _LEVELS = ("□", "ㅇ", "-")
@@ -23,6 +23,17 @@ _KOREAN = re.compile(r"(?:[가나다라마바사아자차카타파하][.．)]|\(
 _ROMAN = re.compile(r"(?:[Ⅰ-Ⅿ]+[.．]?|(?:[IVX]|[IVXLCDM]{2,})[.．])(?=\s|$)")
 _LETTER = re.compile(r"(?:[A-Za-z][.．)]|\([A-Za-z]\))(?=\s|$)")
 _OFFICIAL_ORDER = {name: i for i, name in enumerate(("1.", "가.", "1)", "가)", "(1)", "(가)", "①", "㉮"))}
+
+
+_ATTACHMENT_TITLE = re.compile(r"^\s*[\[<〔【]?\s*붙임\s*[0-9]{0,2}(?=\s|$|[\]>〕】.:：])")
+_RECEIVER = re.compile(r"^\s*수신(?=\s|$|[:：])")
+# 글 없이 이 개체만 담은 문단이 새 쪽 첫머리면, 그 뒤의 '붙임' 줄은 쪽 제목으로 보지 않는다.
+_OBJECTS = frozenset(("tbl", "pic", "equation", "ole", "container", "rect", "ellipse", "line", "textart"))
+
+
+def _compact(text):
+    """공백 정리 뒤에도 같은 문단을 찾기 위한 키."""
+    return "".join((text or "").split())
 
 
 def classify_marker(text) -> tuple[str, int] | None:
@@ -94,12 +105,18 @@ class MarkerScheme:
     excluded: frozenset[str] = frozenset()
     paragraph_count: int = 0
     family_levels: dict[str, int] = field(default_factory=dict)
+    # 붙임 쪽이 따로 있는 공문의 본문 번호 문단(공백 뺀 글 → 앞 빈칸 수). 기호 서식을 입히지 않는다.
+    official: dict[str, int] = field(default_factory=dict)
 
     def __bool__(self):
-        return self.decimal or bool(self.symbols) or bool(self.family_levels)
+        return self.decimal or bool(self.symbols) or bool(self.family_levels) or bool(self.official)
+
+    def official_indent(self, text):
+        """공문 번호 문단이면 앞에 둘 빈칸 수(편람 2타씩), 아니면 None."""
+        return self.official.get(_compact(text)) if self.official else None
 
     def is_excluded(self, text):
-        return bool(text) and text.strip() in self.excluded
+        return bool(text) and (text.strip() in self.excluded or self.official_indent(text) is not None)
 
     def canonical(self, text) -> tuple[str, int] | None:
         """(표준 서식 키, 원문 기호 끝 오프셋). 붙임과 일반 문단은 None."""
@@ -139,7 +156,8 @@ class MarkerScheme:
 
     def log_message(self):
         table = ", ".join(f"{family}={key}" for family, key in self.summary.items())
-        return f"[항목기호 체계] 계열→단계: {table} (문단 {self.paragraph_count}개)"
+        note = f", 본문 공문 번호 {len(self.official)}문단은 2타 들여쓰기만" if self.official else ""
+        return f"[항목기호 체계] 계열→단계: {table} (문단 {self.paragraph_count}개{note})"
 
     @property
     def summary(self):
@@ -215,20 +233,76 @@ def detect_scheme(texts) -> MarkerScheme:
     return scheme
 
 
+def _official_numbering(body, attachment) -> dict[str, int]:
+    """붙임 앞 본문이 공문 번호(1. → 가. → 1) → 가) …)만 쓰면 {공백 뺀 글: 앞 빈칸 수}.
+
+    붙임의 □·ㅇ·-가 본문 번호의 단계를 바꾸는 문서만 대상이다. 판단이 모호하면 빈 값(기존 방식 그대로).
+    """
+    if not any(found and found[0] in _OFFICIAL_LEVEL for found in map(classify_marker, attachment)):
+        return {}
+    items, receiver = [], False
+    for text in body:
+        if not text or not text.strip() or _LABEL.match(text):
+            continue
+        stripped = text.lstrip()
+        receiver = receiver or bool(_RECEIVER.match(text))
+        if is_start(text):
+            return {}  # 묶음으로 인식하지 못한 붙임 표시문: 그 아래 번호가 목록인지 알 수 없다.
+        if stripped[0] in _OFFICIAL_LEVEL or stripped[0] in _LEGACY_SYMBOLS or stripped[0] in BLACK_CIRCLED:
+            return {}
+        if re.match(r"[0-9]{3}", stripped):
+            continue  # 연도 등
+        found = classify_marker(text)
+        if not found or found[0] in _NOTES:
+            continue
+        if found[0] not in _OFFICIAL_ORDER:
+            return {}
+        items.append((text, _OFFICIAL_ORDER[found[0]]))
+    ranks = sorted({rank for _, rank in items})
+    if not items or items[0][1] != _OFFICIAL_ORDER["1."] or not (len(ranks) > 1 or receiver):
+        return {}
+    official = {_compact(text): 2 * ranks.index(rank) for text, rank in items}
+    if official.keys() & {_compact(text) for text in attachment}:
+        return {}  # 같은 문장이 붙임에도 있으면 글로는 구분할 수 없다.
+    return official
+
+
 def detect_hwpx_scheme(source) -> MarkerScheme:
-    """본문 최상위 문단만 읽는다. 표·개체 안의 번호는 체계 감지에 넣지 않는다."""
+    """본문 최상위 문단만 읽는다. 표·개체 안의 번호는 체계 감지에 넣지 않는다.
+
+    새 쪽에서 '붙임' 제목이 시작하고 그 앞 본문이 공문 번호 체계이면, 본문과 붙임의 체계를 따로 판단한다.
+    """
     from defusedxml import ElementTree as ET
     from .batch_format import tag
     from .fidelity.package import PackageSnapshot
 
     snapshot = PackageSnapshot.load(source)
-    texts = []
+    texts, page_starts = [], []
     names = sorted((name for name in snapshot.entries if re.fullmatch(r"Contents/section\d+\.xml", name)),
                    key=lambda name: int(re.search(r"section(\d+)", name).group(1)))
-    for name in names:
+    new_page = False
+    for section_index, name in enumerate(names):
         root = ET.fromstring(snapshot.read(name))
+        new_page = new_page or section_index > 0
         for paragraph in root:
-            if tag(paragraph) == "p":
-                texts.append("".join("".join(t.itertext()) for run in paragraph if tag(run) == "run"
-                                     for t in run if tag(t) == "t"))
+            if tag(paragraph) != "p":
+                continue
+            text = "".join("".join(t.itertext()) for run in paragraph if tag(run) == "run"
+                           for t in run if tag(t) == "t")
+            new_page = new_page or paragraph.get("pageBreak") in ("1", "true")
+            texts.append(text)
+            page_starts.append(new_page and bool(text.strip()))
+            if text.strip() or any(tag(node) in _OBJECTS for node in paragraph.iter()):
+                new_page = False
+    blocks = {i for start, end in find_blocks(texts) for i in range(start, end + 1)}
+    boundary = next((i for i, text in enumerate(texts)
+                     if page_starts[i] and i not in blocks and _ATTACHMENT_TITLE.match(text)), None)
+    if boundary is not None:
+        official = _official_numbering([t for i, t in enumerate(texts[:boundary]) if i not in blocks],
+                                       texts[boundary:])
+        if official:
+            scheme = detect_scheme(texts[boundary:])
+            scheme.excluded |= {texts[i].strip() for i in blocks if texts[i]}
+            scheme.official = official
+            return scheme
     return detect_scheme(texts)
