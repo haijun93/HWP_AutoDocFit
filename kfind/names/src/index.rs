@@ -533,6 +533,11 @@ impl Names {
         self.generation
     }
 
+    /// 새로 만든 색인이 옛 색인을 갈아 끼울 때 세대가 뒤로 가지 않게 한다(앞 질의 결과 재사용 방지).
+    pub fn continue_generation(&mut self, previous: u64) {
+        self.generation = self.generation.max(previous + 1);
+    }
+
     pub fn len(&self) -> usize {
         self.parent.len()
     }
