@@ -23,7 +23,7 @@ import 'library_view_prefs.dart';
 String _errorText(Object error) => error.toString().replaceFirst(RegExp(r'^(Bad state|StateError): '), '');
 
 /// 검색 한 번의 결과: 위 띠에 보일 결과와 영역에 남길 자료. 검색 중 가상 폴더를 바꾸면 버리려고 상자 id를 둔다.
-typedef _LibrarySearchOutcome = ({String boxId, List<LibrarySearchResult> results, List<LibraryItem> items, ScopedLibraryHits? scoped});
+typedef _LibrarySearchOutcome = ({String boxId, List<LibrarySearchResult> results, List<LibraryItem> items, ScopedLibraryHits? scoped, int cloudSkipped});
 
 /// 검색창 메뉴(ISUI2). 탭 이름은 컨트롤러 탭 이름과 같다.
 const _librarySearchModes = [('file', '파일명'), ('content', '본문검색'), ('related', '위계검색')];
@@ -969,13 +969,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
         LibrarySearchResult(itemId: (row['item_ids'] as List?)?.firstOrNull?.toString(),
           path: '${row['path'] ?? ''}', name: '${row['title'] ?? row['name'] ?? ''}',
           snippet: '${row['breadcrumb_text'] ?? ''} ${row['snippet'] ?? ''}'.trim())];
-      return (boxId: box.id, results: results, items: all.where((i) => ids.contains(i.id)).toList(), scoped: response);
+      return (boxId: box.id, results: results, items: all.where((i) => ids.contains(i.id)).toList(), scoped: response,
+          cloudSkipped: response.cloudSkipped);
     }
     final documentSearch = widget.documentSearch;
     if (request.tab == 'file' || documentSearch == null) {
-      final results = await widget.api.searchContent(box.id, query);
-      final items = await widget.api.listItems(box.id, query: query);
-      return (boxId: box.id, results: results, items: items, scoped: null);
+      final api = widget.api;
+      final found = api is LibraryCloudSearchApi
+          ? await (api as LibraryCloudSearchApi).searchContentWithCloud(box.id, query)
+          : (results: await api.searchContent(box.id, query), cloudSkipped: 0);
+      final items = await api.listItems(box.id, query: query);
+      return (boxId: box.id, results: found.results, items: items, scoped: null, cloudSkipped: found.cloudSkipped);
     }
     final hits = await documentSearch(request.tab, query);
     final all = await widget.api.listItems(box.id);
@@ -994,7 +998,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
       final snippet = hit.breadcrumb.isEmpty ? hit.snippet : '${hit.breadcrumb} · ${hit.snippet}';
       results.add(LibrarySearchResult(path: hit.path, name: item.title, snippet: snippet));
     }
-    return (boxId: box.id, results: results, items: matched.values.toList(), scoped: null);
+    return (boxId: box.id, results: results, items: matched.values.toList(), scoped: null, cloudSkipped: 0);
   }
 
   void _applySearchResult(InstantSearchRequest request, _LibrarySearchOutcome? outcome) {
@@ -1008,15 +1012,17 @@ class _LibraryScreenState extends State<LibraryScreen> {
       _documentMatchIds = document ? {for (final i in outcome.items) i.id} : null;
       _highlightedItemId = null;
       _showSearchResults = true;
+      final cloud = outcome.cloudSkipped > 0 ? '온라인 전용 ${outcome.cloudSkipped}개는 내용을 찾지 못함' : null;
       if (outcome.scoped case final info?) {
         final reason = info.reason == 'configured_legacy' ? ' (설정)' : info.reason == null ? '' : ' (자동 대체: ${info.reason})';
-        _statusMessage = _searchStatus = '$label: ${info.countLabel} · ${info.engine == 'kfind' ? '새 검색' : '기존 검색'}$reason';
+        _statusMessage = _searchStatus = '$label: ${info.countLabel} · ${info.engine == 'kfind' ? '새 검색' : '기존 검색'}$reason${cloud == null ? '' : ' · $cloud'}';
       } else if (document) {
         _statusMessage = _searchStatus = outcome.items.isEmpty
             ? '$label: 이 가상 폴더 자료에서 찾지 못했습니다. 몽땅검색 조사 폴더에서 본문 색인된 문서만 찾습니다.'
             : '$label: 자료 ${outcome.items.length}개';
       } else {
         _dropSearchStatus();
+        if (cloud != null) _statusMessage = _searchStatus = cloud;
       }
     });
   }

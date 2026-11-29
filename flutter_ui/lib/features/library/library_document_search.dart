@@ -56,13 +56,17 @@ String normalizeLibraryPath(String path) => path.trim().replaceAll('/', r'\').to
 /// 서버가 상자 범위로 검색한 결과. 자료 ID는 경로 없는 메모도 식별한다.
 class ScopedLibraryHits {
   const ScopedLibraryHits({required this.rows, required this.totalDocs,
-    required this.totalSentences, required this.engine, this.reason, this.countExact = true});
+    required this.totalSentences, required this.engine, this.reason, this.countExact = true,
+    this.cloudSkipped = 0});
   final List<Map> rows;
   final int totalDocs;
   final int totalSentences;
   final String engine;
   final String? reason;
   final bool countExact;
+
+  /// 온라인 전용이라 내용을 읽지 않았고 이름도 맞지 않아 [rows]에 없는 자료 수.
+  final int cloudSkipped;
 
   String get countLabel => countExact ? '$totalDocs개 · $totalSentences문장' : '표시 $totalDocs개';
 }
@@ -90,6 +94,7 @@ ScopedLibraryDocumentSearch scopedLibraryDocumentSearch(ApiCall call, {int limit
       totalDocs: (totals['total_docs'] as num?)?.toInt() ?? 0,
       totalSentences: (totals['total_sentences'] as num?)?.toInt() ?? 0,
       engine: '${response['engine'] ?? 'legacy'}', reason: response['engine_reason'] as String?,
-      countExact: totals['count_exact'] != false);
+      countExact: totals['count_exact'] != false,
+      cloudSkipped: (response['cloud_skipped'] as num?)?.toInt() ?? 0);
   };
 }
