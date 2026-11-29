@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -432,12 +433,71 @@ class FileRenameService:
     def _ruleset_path(self):
         return self.folder / "rulesets.json"
 
-    def _load_rulesets(self):
+    def _read_rulesets(self):
+        """(규칙 세트, 상태). 상태는 ok(파일 없음 포함) · damaged · unreadable. 파일은 건드리지 않는다."""
         try:
-            data = json.loads(self._ruleset_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            raw = self._ruleset_path().read_bytes()
+        except FileNotFoundError:
+            return dict(DEFAULT_RULESETS), "ok"
+        except OSError:
+            return dict(DEFAULT_RULESETS), "unreadable"
+        try:
+            data = json.loads(raw.decode("utf-8-sig"))
+        except (ValueError, RecursionError):
             data = None
-        return data if isinstance(data, dict) else dict(DEFAULT_RULESETS)
+        if not isinstance(data, dict):
+            return dict(DEFAULT_RULESETS), "damaged"
+        # 세트 하나가 잘못돼도 나머지는 남긴다. 모르는 규칙 종류(새 버전이 쓴 것)는 모양만 맞으면 보존한다.
+        good = {name: rules for name, rules in data.items()
+                if isinstance(rules, list) and all(isinstance(rule, dict) for rule in rules)}
+        return good, "ok" if len(good) == len(data) else "damaged"
+
+    @staticmethod
+    def _ruleset_warning(state):
+        if state == "unreadable":
+            return ("규칙 세트 파일(rulesets.json)을 열지 못해 기본 규칙만 보입니다. 파일은 그대로이며, "
+                    "다시 열릴 때까지 저장하지 않습니다.")
+        return "규칙 세트 파일(rulesets.json)의 일부 또는 전부를 읽지 못했습니다. 저장하면 먼저 원본 사본을 남깁니다."
+
+    def _preserve_rulesets(self):
+        """온전히 읽지 못한 원본을 사본으로 남기고 사본 이름을 돌려준다. 못 남기면 저장하지 않는다."""
+        path = self._ruleset_path()
+        copy = None
+        try:
+            data = path.read_bytes()
+            fd, copy = tempfile.mkstemp(dir=self.folder,
+                                        prefix=f"{path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}-")
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError:
+            if copy is not None and os.path.exists(copy):
+                os.unlink(copy)
+            raise RenameServiceError("RENAME_RULESETS_BACKUP_FAILED",
+                                     "읽지 못한 규칙 세트 파일의 사본을 만들지 못해 저장하지 않았습니다.") from None
+        return os.path.basename(copy)
+
+    def _change_rulesets(self, change):
+        """읽기→고치기→저장. 읽지 못한 파일은 덮어쓰지 않고, 손상된 파일은 사본을 남긴 뒤에만 저장한다."""
+        with self._lock:
+            data, state = self._read_rulesets()
+            if state == "unreadable":
+                raise RenameServiceError("RENAME_RULESETS_UNREADABLE",
+                                         "규칙 세트 파일(rulesets.json)을 열지 못해 저장하지 않았습니다. 잠시 뒤 다시 시도해 주세요.")
+            change(data)
+            copy = self._preserve_rulesets() if state == "damaged" else None
+            self._save_rulesets(data)
+        result = dict(ok=True, rulesets=[dict(name=k, rules=v) for k, v in data.items()])
+        if copy:
+            result["warning"] = f"읽지 못한 원본 규칙 파일은 {copy} 이름으로 보관했습니다."
+        return result
+
+    @staticmethod
+    def _put_ruleset(data, name, rules):
+        if name not in data and len(data) >= 100:
+            raise RenameServiceError("INVALID_INPUT", "규칙 세트는 100개까지 저장할 수 있습니다.")
+        data[name] = rules
 
     def _save_rulesets(self, data):
         self.folder.mkdir(parents=True, exist_ok=True)
@@ -445,6 +505,8 @@ class FileRenameService:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
                 json.dump(data, stream, ensure_ascii=False, indent=1)
+                stream.flush()
+                os.fsync(stream.fileno())
             os.replace(temp, self._ruleset_path())
         finally:
             if os.path.exists(temp):
@@ -459,9 +521,11 @@ class FileRenameService:
 
     def ruleset_export(self, payload):
         name = payload.get("name")
-        data = self._load_rulesets()
+        data, state = self._read_rulesets()
         rules = data.get(name) if isinstance(name, str) else None
         if rules is None:
+            if state != "ok":
+                raise RenameServiceError("RENAME_RULESETS_UNREADABLE", self._ruleset_warning(state))
             raise RenameServiceError("INVALID_INPUT", "내보낼 규칙 세트를 찾지 못했습니다.")
         self._rules_payload(rules)
         return dict(ok=True, name=name, rules=rules, json=json.dumps(
@@ -481,12 +545,7 @@ class FileRenameService:
         if not isinstance(name, str) or not RULESET_NAME.fullmatch(name) or name != name.strip():
             raise RenameServiceError("INVALID_INPUT", "규칙 세트 이름은 40자 이내로 입력해 주세요.")
         rules = self._rules_payload(imported.get("rules"))
-        data = self._load_rulesets()
-        if name not in data and len(data) >= 100:
-            raise RenameServiceError("INVALID_INPUT", "규칙 세트는 100개까지 저장할 수 있습니다.")
-        data[name] = rules
-        self._save_rulesets(data)
-        return dict(ok=True, rulesets=[dict(name=k, rules=v) for k, v in data.items()])
+        return self._change_rulesets(lambda data: self._put_ruleset(data, name, rules))
 
     def replace_mru(self, action, payload):
         try:
@@ -562,21 +621,19 @@ class FileRenameService:
         return dict(ok=True, enabled=True, path=str(shortcut))
 
     def rulesets(self, action, payload):
-        data = self._load_rulesets()
         if action == "ruleset_list":
-            return dict(ok=True, rulesets=[dict(name=k, rules=v) for k, v in data.items()])
+            data, state = self._read_rulesets()
+            result = dict(ok=True, rulesets=[dict(name=k, rules=v) for k, v in data.items()])
+            if state != "ok":
+                result["warning"] = self._ruleset_warning(state)
+            return result
         name = payload.get("name")
         if not isinstance(name, str) or not RULESET_NAME.match(name) or name != name.strip():
             raise RenameServiceError("INVALID_INPUT", "규칙 세트 이름은 40자 이내로 입력해 주세요.")
         if action == "ruleset_save":
             self._rules_payload(payload.get("rules"))
-            if name not in data and len(data) >= 100:
-                raise RenameServiceError("INVALID_INPUT", "규칙 세트는 100개까지 저장할 수 있습니다.")
-            data[name] = payload["rules"]
-        elif action == "ruleset_delete":
-            data.pop(name, None)
-        self._save_rulesets(data)
-        return dict(ok=True, rulesets=[dict(name=k, rules=v) for k, v in data.items()])
+            return self._change_rulesets(lambda data: self._put_ruleset(data, name, payload["rules"]))
+        return self._change_rulesets(lambda data: data.pop(name, None))
 
     # ── 진입점 ────────────────────────────────────────────────────────────
     def command(self, action, payload=None):

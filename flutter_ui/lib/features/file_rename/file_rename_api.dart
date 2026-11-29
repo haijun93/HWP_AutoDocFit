@@ -63,6 +63,9 @@ class RenameResult {
   bool get ok => raw['ok'] != false;
   String get message => '${raw['message'] ?? ''}';
   String get code => '${raw['code'] ?? ''}';
+
+  /// 처리는 됐지만 알려야 할 일(예: 읽지 못한 설정 파일).
+  String? get warning => raw['warning'] as String?;
   List<RenameEntry>? get entries => raw['entries'] is List
       ? [for (final e in raw['entries'] as List) RenameEntry.fromJson(e as Map)]
       : null;

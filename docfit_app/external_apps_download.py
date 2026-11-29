@@ -16,6 +16,7 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import urllib.error
@@ -43,6 +44,7 @@ USER_AGENT = "HWP_AutoDocFit-external-app-installer"
 ZIP_LIMITS = HwpxLimits(max_entries=50_000, max_total_size=4 * 1024 ** 3,
                         max_file_size=2 * 1024 ** 3, max_compression_ratio=1_000)
 STATE_FILE = ".installed.json"
+_TOFU_LOCK = threading.Lock()  # 앱 여러 개를 함께 받아도 서로의 TOFU 기록을 지우지 않는다.
 _SHA_RE = re.compile(r"\b([0-9a-fA-F]{64})\b")
 
 
@@ -488,9 +490,11 @@ class ExternalAppInstaller:
     def _run(self, app, job):
         try:
             self.install(app, job)
+            message = ("설치를 마쳤습니다." if job.snapshot()["phase"] != "installer_launched"
+                       else "설치 프로그램을 열었습니다. 안내에 따라 설치를 마쳐 주세요.")
+            warning = job.snapshot().get("warning")
             job.set(running=False, ok=True, phase=job.snapshot()["phase"] if job.snapshot()["phase"] == "installer_launched" else "done",
-                    percent=100, code=None, message="설치를 마쳤습니다." if job.snapshot()["phase"] != "installer_launched"
-                    else "설치 프로그램을 열었습니다. 안내에 따라 설치를 마쳐 주세요.")
+                    percent=100, code=None, message=f"{message} {warning}" if warning else message)
         except ExtDlError as exc:
             cancelled = exc.code == "CANCELLED"
             job.set(running=False, ok=False, phase="cancelled" if cancelled else "error", code=exc.code, message=exc.message)
@@ -522,7 +526,7 @@ class ExternalAppInstaller:
             sha, _size = download_file(release.url, archive, opener=self._opener, max_bytes=source.max_bytes,
                                        progress=on_progress, cancel=job.cancel)
             job.set(phase="verifying", message="무결성을 확인하는 중…")
-            trust = self._verify(app, release, sha)
+            trust = self._verify(app, release, sha, job)
             if source.package == "zip":
                 job.set(phase="extracting", message="압축을 푸는 중…")
                 self._install_zip(app, release, archive, sha, trust, stage, job)
@@ -541,17 +545,31 @@ class ExternalAppInstaller:
         return self.tools_root / "tofu.json"
 
     def _read_tofu(self):
+        """TOFU 기록. 파일이 없으면 빈 기록, 있는데 읽지 못하면 None(빈 기록으로 보지 않는다)."""
         try:
-            data = json.loads(self._tofu_path().read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
+            data = json.loads(self._tofu_path().read_bytes().decode("utf-8-sig"))
+        except FileNotFoundError:
             return {}
+        except (OSError, ValueError, RecursionError):
+            return None
+        return data if isinstance(data, dict) else None
 
-    def _verify(self, app, release, actual):
-        tofu = self._read_tofu()
-        known = tofu.setdefault(app.app_id, {})
-        if not isinstance(known, dict):
-            known = tofu[app.app_id] = {}
+    def _write_tofu(self, tofu):
+        path = self._tofu_path()
+        temporary = None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(tofu, stream, ensure_ascii=False, indent=1)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, path)
+        finally:
+            if temporary is not None and os.path.exists(temporary):
+                os.unlink(temporary)
+
+    def _verify(self, app, release, actual, job=None):
         if release.sha256:
             if release.sha256 != actual:
                 raise ExtDlError("HASH_MISMATCH", "내려받은 파일의 SHA-256이 공개된 값과 다릅니다. 설치하지 않았습니다.")
@@ -559,15 +577,37 @@ class ExternalAppInstaller:
         elif (urlsplit(release.url).hostname or "").lower().rstrip(".") in MIRROR_ORIGINS:
             raise ExtDlError("HASH_MISSING", "배포처가 공개한 SHA-256을 받지 못해 미러 파일을 설치하지 않았습니다. 잠시 뒤 다시 시도해 주세요.")
         else:
-            first = known.get(release.asset)
-            if isinstance(first, dict) and first.get("sha256") not in (None, actual):
-                raise ExtDlError("HASH_MISMATCH", "처음 받았을 때의 해시와 다릅니다(같은 이름의 파일이 바뀜). 설치하지 않았습니다.")
             trust = "tofu"
-        known.setdefault(release.asset, {"sha256": actual, "first_seen": int(self._clock())})
-        try:
-            self._tofu_path().write_text(json.dumps(tofu, ensure_ascii=False, indent=1), encoding="utf-8")
-        except OSError:
-            pass
+        with _TOFU_LOCK:
+            tofu = self._read_tofu()
+            known = None if tofu is None else tofu.get(app.app_id, {})
+            if not isinstance(known, dict):
+                known = None
+            if known is not None and release.asset in known:
+                first = known[release.asset]
+                recorded = first.get("sha256") if isinstance(first, dict) else None
+                if not (isinstance(recorded, str) and _SHA_RE.fullmatch(recorded)):
+                    known = None
+                elif trust == "tofu" and recorded != actual:
+                    raise ExtDlError("HASH_MISMATCH", "처음 받았을 때의 해시와 다릅니다(같은 이름의 파일이 바뀜). 설치하지 않았습니다.")
+                else:
+                    return trust  # 처음 기록은 바꾸지 않는다.
+            if known is None:
+                # 처음 받은 해시를 알 수 없다. 기록은 그대로 두고, 공개 해시가 없으면 설치하지 않는다.
+                if trust == "tofu":
+                    raise ExtDlError("TOFU_UNREADABLE", "처음 받은 파일의 해시 기록을 읽지 못해 설치하지 않았습니다. "
+                                     f"파일을 확인해 주세요: {self._tofu_path()}")
+                if job is not None:
+                    job.set(warning=f"(해시 기록 파일을 읽지 못해 이번 기록은 남기지 않았습니다: {self._tofu_path()})")
+                return trust
+            known[release.asset] = {"sha256": actual, "first_seen": int(self._clock())}
+            tofu[app.app_id] = known
+            try:
+                self._write_tofu(tofu)
+            except OSError:
+                if trust == "tofu":
+                    raise ExtDlError("TOFU_NOT_SAVED", "처음 받은 파일의 해시를 기록하지 못해 설치하지 않았습니다. "
+                                     f"폴더를 확인해 주세요: {self._tofu_path()}") from None
         return trust
 
     def _write_state(self, app, release, sha, trust, folder, exe, extra=None):

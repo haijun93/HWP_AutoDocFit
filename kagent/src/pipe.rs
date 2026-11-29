@@ -341,14 +341,20 @@ pub fn handle(v: &Value) -> Value {
             unsafe { PostMessageW(hwnd, WM_PAUSE, (v.str("cmd") == Some("pause")) as usize, 0) };
             ok(vec![])
         }
-        "settings_get" => ok(vec![("settings", a.settings.lock().unwrap().to_json()),
-            ("hotkey_ok", a.hotkey_ok.load(std::sync::atomic::Ordering::Relaxed).into()),
-            ("capture_dirs", crate::capture_plan_json(&a.capture_plan.lock().unwrap()))]),
+        "settings_get" => {
+            // 잠금은 한 번만 잡고 놓은 뒤 다음 잠금을 잡는다.
+            let current = a.settings.lock().unwrap().clone();
+            ok(vec![("settings", current.to_json()),
+                ("settings_notice", current.notice.as_str().into()),
+                ("hotkey_ok", a.hotkey_ok.load(std::sync::atomic::Ordering::Relaxed).into()),
+                ("capture_dirs", crate::capture_plan_json(&a.capture_plan.lock().unwrap()))])
+        }
         "settings_set" => {
             let Some(new) = v.get("settings") else { return error("설정을 확인해 주세요.") };
             // 빠른 목록 설정 메뉴와 같은 길(검사·저장·정리·창 갱신).
             let snapshot = crate::update_settings(new);
             ok(vec![("settings", snapshot.to_json()),
+                ("settings_notice", snapshot.notice.as_str().into()),
                 ("hotkey_ok", a.hotkey_ok.load(std::sync::atomic::Ordering::Relaxed).into()),
                 ("capture_dirs", crate::capture_plan_json(&a.capture_plan.lock().unwrap()))])
         }

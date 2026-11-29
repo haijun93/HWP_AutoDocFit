@@ -287,6 +287,8 @@ class _KClipPanelState extends State<KClipPanel> {
   Map status = const {};
   List<Map> items = const [];
   Map settings = const {};
+  /// 에이전트가 settings.json 을 온전히 읽지 못했을 때의 안내(없으면 빈 글).
+  String settingsNotice = '';
   /// 자동 인식한 화면캡처 폴더(에이전트 settings_get의 capture_dirs: 경로·출처·상태).
   List<Map> captureDirs = const [];
   bool consent = false;
@@ -459,6 +461,7 @@ class _KClipPanelState extends State<KClipPanel> {
         );
         settings = (conf['settings'] as Map?) ?? const {};
         captureDirs = [for (final d in (conf['capture_dirs'] as List? ?? const [])) if (d is Map) d];
+        settingsNotice = '${conf['settings_notice'] ?? ''}';
       });
     }
   }
@@ -1166,6 +1169,9 @@ class _KClipPanelState extends State<KClipPanel> {
             ),
           ],
         ),
+        if (settingsNotice.isNotEmpty)
+          Text(settingsNotice, key: const ValueKey('kclip-settings-notice'),
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
         const SizedBox(height: 4),
         if (!hotkeyMode) _settings(context),
         if (!hotkeyMode) _captureFolders(context),

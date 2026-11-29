@@ -15,6 +15,23 @@ use crate::sqlite::{Arg, Connection};
 /// 스키마 버전(PRAGMA user_version). 앱(kagent_client.py)이 같은 값을 확인한다.
 pub const SCHEMA_VERSION: i64 = 3;
 
+/// settings.json 을 읽은 결과. 파일이 없는 것은 정상(`Ok`)이다.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Health {
+    #[default]
+    Ok,
+    /// 일부 또는 전부를 해석하지 못했다. 덮어쓰기 전에 원본 사본을 남긴다.
+    Damaged,
+    /// 파일은 있는데 열지 못했다. 메모리의 값(기본값)으로는 저장하지 않는다.
+    Unread,
+}
+
+/// 값을 알 수 없어 보관 정리를 하지 않을 한도(`Settings::unknown_limits` 비트).
+const LIMIT_KEYS: [(&str, u8); 3] = [("max_items", 1), ("max_total_mb", 2), ("max_age_days", 4)];
+
+pub const NOTICE_UNREAD: &str = "설정 파일(settings.json)을 열지 못해 기본값을 씁니다. 파일은 바꾸지 않습니다.";
+pub const NOTICE_DAMAGED: &str = "settings.json 일부를 읽지 못했습니다. 저장하면 원본 사본을 남깁니다.";
+
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub max_items: i64,
@@ -54,6 +71,11 @@ pub struct Settings {
     pub theme: String,
     /// 메인 앱 실행 파일 경로(붙임사진 편집 열기 시 앱 미실행이면 이 경로로 실행).
     pub app_path: String,
+    // 아래 셋은 저장하지 않는 읽기 상태다.
+    pub health: Health,
+    pub unknown_limits: u8,
+    /// 사용자에게 보일 안내(없으면 빈 글).
+    pub notice: String,
 }
 
 impl Default for Settings {
@@ -90,9 +112,81 @@ impl Default for Settings {
             preview_images: true,
             theme: "system".into(),
             app_path: String::new(),
+            health: Health::Ok,
+            unknown_limits: 0,
+            notice: String::new(),
         }
     }
 }
+
+/// 디스크의 설정 파일.
+enum Disk {
+    Missing,
+    Unread(std::io::Error),
+    /// value 는 JSON 객체일 때만. bad 는 그대로 쓰지 못한 키.
+    Present { bytes: Vec<u8>, value: Option<Value>, bad: Vec<String> },
+}
+
+fn read_disk(path: &str) -> Disk {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Disk::Missing,
+        Err(e) => return Disk::Unread(e),
+    };
+    let value = std::str::from_utf8(&bytes).ok()
+        .and_then(|t| json::parse(t.strip_prefix('\u{feff}').unwrap_or(t)))
+        .filter(|v| matches!(v, Value::Obj(_)));
+    let bad = value.as_ref().map(invalid_keys).unwrap_or_default();
+    Disk::Present { bytes, value, bad }
+}
+
+/// 파일에 있는데 값 그대로 반영되지 않은 키(모르는 키는 세지 않는다).
+fn invalid_keys(file: &Value) -> Vec<String> {
+    let Value::Obj(items) = file else { return Vec::new() };
+    let mut probe = Settings::default();
+    probe.apply_file(file);
+    let kept = probe.to_json();
+    let lower = |v: &Value| match v {
+        Value::Arr(a) => Value::Arr(a.iter().map(|i| match i {
+            Value::Str(s) => Value::Str(s.to_lowercase()),
+            other => other.clone(),
+        }).collect()),
+        other => other.clone(),
+    };
+    items.iter().filter(|(key, raw)| {
+        let Some(used) = kept.get(key) else { return false };
+        match key.as_str() {
+            "policy_rev" => false,
+            // 정책 전 파일의 예전 기본값 50 → 500 이전은 손상이 아니다.
+            "max_items" if file.num("policy_rev").is_none() && *raw == Value::Num(50.0) => false,
+            "excluded_apps" | "capture_dirs_off" => lower(raw) != *used,
+            _ => raw != used,
+        }
+    }).map(|(key, _)| key.clone()).collect()
+}
+
+/// 원본 내용을 겹치지 않는 이름의 사본으로 남기고 그 파일 이름을 돌려준다.
+fn keep_copy(path: &str, bytes: &[u8]) -> std::io::Result<String> {
+    use std::io::Write;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    for n in 0..1000 {
+        let copy = format!("{path}.broken-{stamp}-{n}");
+        let mut file = match std::fs::OpenOptions::new().write(true).create_new(true).open(&copy) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        };
+        if let Err(e) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(&copy);
+            return Err(e);
+        }
+        return Ok(std::path::Path::new(&copy).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or(copy));
+    }
+    Err(std::io::Error::other("설정 사본 이름을 만들지 못했습니다"))
+}
+
+static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn string_list(v: &Value, key: &str, lower: bool, max_len: usize) -> Option<Vec<String>> {
     let Some(Value::Arr(items)) = v.get(key) else { return None };
@@ -148,6 +242,13 @@ impl Settings {
     }
 
     pub fn apply(&mut self, v: &Value) {
+        // 사용자가 직접 정한 한도부터는 보관 정리를 다시 한다.
+        for (key, bit) in LIMIT_KEYS {
+            let range = match bit { 1 => 10.0..=1000.0, 2 => 10.0..=2000.0, _ => 1.0..=3650.0 };
+            if v.num(key).is_some_and(|n| range.contains(&n)) {
+                self.unknown_limits &= !bit;
+            }
+        }
         if let Some(n) = v.num("max_items").filter(|n| (10.0..=1000.0).contains(n)) {
             self.max_items = n as i64;
         }
@@ -213,16 +314,58 @@ impl Settings {
 
     pub fn load(path: &str) -> Settings {
         let mut s = Settings::default();
-        if let Some(v) = std::fs::read_to_string(path).ok().and_then(|t| json::parse(&t)) {
-            s.apply_file(&v);
+        let all = LIMIT_KEYS.iter().fold(0, |m, (_, bit)| m | bit);
+        match read_disk(path) {
+            Disk::Missing => {}
+            Disk::Unread(_) => (s.health, s.unknown_limits, s.notice) = (Health::Unread, all, NOTICE_UNREAD.into()),
+            Disk::Present { value: None, .. } => {
+                (s.health, s.unknown_limits, s.notice) = (Health::Damaged, all, NOTICE_DAMAGED.into());
+            }
+            Disk::Present { value: Some(v), bad, .. } => {
+                s.apply_file(&v);
+                if !bad.is_empty() {
+                    s.unknown_limits = LIMIT_KEYS.iter()
+                        .filter(|(key, _)| bad.iter().any(|b| b == key)).fold(0, |m, (_, bit)| m | bit);
+                    (s.health, s.notice) = (Health::Damaged, NOTICE_DAMAGED.into());
+                }
+            }
         }
         s
     }
 
-    pub fn save(&self, path: &str) -> std::io::Result<()> {
-        let temp = format!("{path}.tmp");
-        std::fs::write(&temp, json::to_string(&self.to_json()))?;
-        std::fs::rename(&temp, path)
+    /// 열지 못했던 설정을 다시 읽는다. 이제 열리면 파일의 값으로 바꾼다.
+    pub fn recover(&mut self, path: &str) {
+        if self.health == Health::Unread {
+            let fresh = Settings::load(path);
+            if fresh.health != Health::Unread {
+                *self = fresh;
+            }
+        }
+    }
+
+    /// 원자적으로 저장한다. 읽지 못한 파일은 덮어쓰지 않고, 온전히 해석하지 못하는 파일은
+    /// 원본 사본을 남긴 뒤에만 바꾼다. 사본을 남겼으면 그 파일 이름을 돌려준다.
+    pub fn save(&self, path: &str) -> std::io::Result<Option<String>> {
+        use std::io::Write;
+        if self.health == Health::Unread {
+            return Err(std::io::Error::other(NOTICE_UNREAD));
+        }
+        let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let copy = match read_disk(path) {
+            Disk::Missing => None,
+            Disk::Unread(e) => return Err(e),
+            Disk::Present { bytes, value, bad } => {
+                if value.is_none() || !bad.is_empty() { Some(keep_copy(path, &bytes)?) } else { None }
+            }
+        };
+        let temp = format!("{path}.{}.tmp", std::process::id());
+        let written = std::fs::File::create(&temp)
+            .and_then(|mut f| f.write_all(json::to_string(&self.to_json()).as_bytes()).and_then(|_| f.sync_all()))
+            .and_then(|_| std::fs::rename(&temp, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written.map(|_| copy)
     }
 }
 
@@ -354,14 +497,21 @@ impl Store {
 
     /// 한도 정리: 보관 기간 → 개수 → 전체 용량 순서. 고정 항목은 지우지 않는다. 지운 개수.
     pub fn enforce(&self, s: &Settings, now: f64) -> Result<usize, String> {
-        let mut removed = self.conn.run("DELETE FROM items WHERE pinned = 0 AND used < ?",
-                                        &[Arg::Real(now - s.max_age_days * 86400.0)])?;
-        removed += self.conn.run(
-            "DELETE FROM items WHERE pinned = 0 AND id NOT IN \
-             (SELECT id FROM items WHERE pinned = 0 ORDER BY used DESC LIMIT ?)",
-            &[Arg::Int(s.max_items)],
-        )?;
-        loop {
+        // 설정을 읽지 못해 알 수 없는 한도로는 지우지 않는다(기본값으로 기록을 잘라내지 않게).
+        let known = |bit: u8| s.unknown_limits & bit == 0;
+        let mut removed = 0;
+        if known(4) {
+            removed += self.conn.run("DELETE FROM items WHERE pinned = 0 AND used < ?",
+                                     &[Arg::Real(now - s.max_age_days * 86400.0)])?;
+        }
+        if known(1) {
+            removed += self.conn.run(
+                "DELETE FROM items WHERE pinned = 0 AND id NOT IN \
+                 (SELECT id FROM items WHERE pinned = 0 ORDER BY used DESC LIMIT ?)",
+                &[Arg::Int(s.max_items)],
+            )?;
+        }
+        while known(2) {
             let total = self.total_bytes()?;
             if total <= s.max_total_bytes {
                 break;
@@ -790,5 +940,163 @@ mod tests {
         assert!(!back.preview_images, "to_json -> apply 왕복");
         st.apply(&json::parse(r#"{"preview_images":true}"#).unwrap());
         assert!(st.preview_images, "다시 켜기 적용");
+    }
+
+    // ---- SETFIX2: 읽지 못한 settings.json 을 기본값으로 덮어쓰지 않는다(합성 자료) ----
+    fn setting_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("kagent-setfix2-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn copies(dir: &std::path::Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(dir).unwrap().flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("settings.json.broken-"))
+            .map(|e| std::fs::read(e.path()).unwrap()).collect()
+    }
+
+    /// 다른 프로그램이 공유 없이 연 상태.
+    fn exclusive(path: &std::path::Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+    }
+
+    #[test]
+    fn damaged_settings_are_copied_before_overwrite() {
+        for (i, original) in [&b"{\"max_items\":200,"[..], b"[1,2]", b"", b"\xff\xfe{}"].iter().enumerate() {
+            let dir = setting_dir(&format!("damaged{i}"));
+            let path = dir.join("settings.json");
+            std::fs::write(&path, original).unwrap();
+            let p = path.to_str().unwrap();
+            let s = Settings::load(p);
+            assert_eq!(std::fs::read(&path).unwrap(), *original, "읽기는 파일을 건드리지 않는다");
+            s.save(p).unwrap();
+            assert_eq!(copies(&dir), vec![original.to_vec()], "{i}");
+            s.save(p).unwrap();
+            assert_eq!(copies(&dir).len(), 1, "온전해진 뒤에는 사본을 더 만들지 않는다");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn one_bad_value_keeps_the_others_and_the_original() {
+        let dir = setting_dir("partial");
+        let path = dir.join("settings.json");
+        let original = br#"{"max_items":"many","hotkey":"Ctrl+Alt+K","timeline_roots":["D:\\work"],"paused":true,"policy_rev":1}"#;
+        std::fs::write(&path, original).unwrap();
+        let p = path.to_str().unwrap();
+        let s = Settings::load(p);
+        assert_eq!((s.hotkey.as_str(), s.paused, s.max_items), ("Ctrl+Alt+K", true, 500));
+        assert_eq!(s.timeline_roots, vec!["D:\\work"]);
+        s.save(p).unwrap();
+        assert_eq!(copies(&dir), vec![original.to_vec()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_and_intact_settings_make_no_copy() {
+        let dir = setting_dir("intact");
+        let path = dir.join("settings.json");
+        let p = path.to_str().unwrap();
+        Settings::load(p).save(p).unwrap();
+        Settings::load(p).save(p).unwrap();
+        // 정책 전 파일의 예전 기본값 이전과 대문자 앱 이름은 손상이 아니다.
+        std::fs::write(&path, br#"{"max_items":50,"excluded_apps":["A.EXE"],"future_key":1}"#).unwrap();
+        Settings::load(p).save(p).unwrap();
+        assert!(copies(&dir).is_empty());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "임시 파일이 남지 않는다");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn utf8_bom_settings_are_read() {
+        let dir = setting_dir("bom");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, b"\xef\xbb\xbf{\"hotkey\":\"Ctrl+Alt+K\"}").unwrap();
+        assert_eq!(Settings::load(path.to_str().unwrap()).hotkey, "Ctrl+Alt+K");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_settings_are_never_replaced_by_defaults() {
+        let dir = setting_dir("locked");
+        let path = dir.join("settings.json");
+        let original = br#"{"hotkey":"Ctrl+Alt+K","max_items":1000,"policy_rev":1}"#;
+        std::fs::write(&path, original).unwrap();
+        let p = path.to_str().unwrap();
+        let lock = exclusive(&path);
+        let s = Settings::load(p);
+        assert!(s.save(p).is_err(), "잠긴 동안");
+        drop(lock);
+        assert!(s.save(p).is_err(), "잠금이 풀려도 읽지 못한 값으로는 덮지 않는다");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn locked_at_save_time_keeps_the_original() {
+        let dir = setting_dir("locksave");
+        let path = dir.join("settings.json");
+        let p = path.to_str().unwrap();
+        Settings::default().save(p).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut s = Settings::load(p);
+        s.paused = true;
+        let lock = exclusive(&path);
+        assert!(s.save(p).is_err());
+        drop(lock);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovers_the_file_values_once_it_opens_and_reports_notices() {
+        let dir = setting_dir("recover");
+        let path = dir.join("settings.json");
+        let p = path.to_str().unwrap();
+        let missing = Settings::load(p);
+        assert_eq!((missing.health, missing.notice.as_str(), missing.unknown_limits), (Health::Ok, "", 0));
+        std::fs::write(&path, br#"{"hotkey":"Ctrl+Alt+K","max_items":1000,"policy_rev":1}"#).unwrap();
+        let lock = exclusive(&path);
+        let mut s = Settings::load(p);
+        assert_eq!((s.health, s.notice.as_str()), (Health::Unread, NOTICE_UNREAD));
+        s.recover(p);
+        assert_eq!(s.health, Health::Unread);
+        drop(lock);
+        s.recover(p);
+        assert_eq!((s.health, s.hotkey.as_str(), s.max_items, s.unknown_limits), (Health::Ok, "Ctrl+Alt+K", 1000, 0));
+        s.save(p).unwrap();
+        std::fs::write(&path, b"{").unwrap();
+        let damaged = Settings::load(p);
+        assert_eq!((damaged.health, damaged.notice.as_str()), (Health::Damaged, NOTICE_DAMAGED));
+        let copy = damaged.save(p).unwrap().expect("사본 이름");
+        assert_eq!(std::fs::read(dir.join(copy)).unwrap(), b"{");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unknown_limits_never_prune_history() {
+        let dir = setting_dir("prune");
+        let path = dir.join("settings.json");
+        let p = path.to_str().unwrap();
+        for damaged in [&b"{broken"[..], br#"{"max_age_days":"forever"}"#] {
+            std::fs::write(&path, damaged).unwrap();
+            let s = store();
+            s.insert("text", b"old", &[], "old", "", 1.0).unwrap();
+            let mut settings = Settings::load(p);
+            assert_eq!(s.enforce(&settings, 1e9).unwrap(), 0, "한도를 모르면 지우지 않는다");
+            assert_eq!(s.count().unwrap(), 1);
+            // 사용자가 한도를 직접 정하면 그때부터 적용한다.
+            settings.apply(&json::parse(r#"{"max_age_days":30}"#).unwrap());
+            assert_eq!(s.enforce(&settings, 1e9).unwrap(), 1);
+        }
+        // 한도와 무관한 값 하나만 틀리면 보관 정리는 그대로 한다.
+        std::fs::write(&path, br#"{"theme":"blue"}"#).unwrap();
+        let s = store();
+        s.insert("text", b"old", &[], "old", "", 1.0).unwrap();
+        assert_eq!(s.enforce(&Settings::load(p), 1e9).unwrap(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

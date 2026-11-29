@@ -12,6 +12,26 @@ class _FakeKClipFfi extends KClipFfi {
 }
 
 void main() {
+  for (final notice in ['설정 파일(settings.json)을 열지 못해 기본값을 씁니다.', '']) {
+    testWidgets('설정 읽기 안내 ${notice.isEmpty ? "없음" : "표시"}', (tester) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      Future<Object?> api(String method, List<Object?> args) async {
+        if (method == 'window_control') return {'ok': true, 'maximized': false};
+        if (args.first == 'status') return {'ok': true, 'running': true, 'status': {}};
+        if (args.first == 'list') return {'ok': true, 'items': []};
+        if (args.first == 'settings_get') return {'ok': true, 'settings': {}, 'settings_notice': notice};
+        return {'ok': true};
+      }
+
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: KClipPanel(api: api))));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('kclip-settings-notice')), notice.isEmpty ? findsNothing : findsOneWidget);
+      if (notice.isNotEmpty) expect(find.text(notice), findsOneWidget);
+    });
+  }
+
   testWidgets('설정 창 방식 기본 대화상자와 Windows 창 선택을 저장하고 연다', (tester) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1;
