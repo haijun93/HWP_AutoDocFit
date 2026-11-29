@@ -1,14 +1,14 @@
 {
   "ok": true,
-  "version": "2.2.121",
+  "version": "2.2.122",
   "windows": [
     {
-      "title": "한글편집 후처리 · v2.2.121",
-      "pid": 6556,
+      "title": "한글편집 후처리 · v2.2.122",
+      "pid": 4080,
       "image": "D:\\a\\HWP_AutoDocFit\\HWP_AutoDocFit\\dist\\HWP_AutoDocFit\\HWP_AutoDocFit.exe"
     }
   ],
-  "window_ready_ms": 2780.94,
+  "window_ready_ms": 2533.52,
   "smart_launcher": false,
   "first_run_splash_ms": null,
   "offline_ocr": {
