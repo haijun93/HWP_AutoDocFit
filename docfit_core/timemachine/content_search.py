@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from .rules import EXT_KIND, excluded_name
+from .rules import EXT_KIND, cloud_only_stat, excluded_name
 import re
 from dataclasses import dataclass, replace
 from datetime import date
@@ -1266,7 +1266,28 @@ class ContentSearchIndex:
         else:
             self._batch_flush_if_due(count=1)
 
-    def index_file(self, path):
+    def flush(self):
+        """묶음 중에 미뤄 둔 커밋을 지금 한다(다른 프로세스에 쓰기 차례를 넘기기 전)."""
+        with self._lock:
+            if not self._closed and self.db.in_transaction:
+                self.db.commit()
+
+    def is_current(self, path, info):
+        """저장된 색인이 이 stat(크기·수정 시각)과 현재 위계 규칙에 맞아 다시 읽을 필요가 없는가."""
+        path = os.path.abspath(os.fspath(path))
+        with self._lock:
+            self._ensure_paragraph_map()
+            old = self.db.execute(
+                "SELECT size, mtime, hierarchy_schema_version FROM content_meta WHERE path=?", (path,)).fetchone()
+            return bool(
+                old
+                and old["size"] == info.st_size
+                and old["mtime"] == info.st_mtime
+                and (old["hierarchy_schema_version"] or 0) >= CURRENT_HIERARCHY_SCHEMA_VERSION
+                and self.db.execute("SELECT 1 FROM content_paragraph_map WHERE path=? LIMIT 1", (path,)).fetchone())
+
+    def index_file(self, path, *, keep_on_error=False):
+        """파일 하나를 색인한다. keep_on_error: 추출에 실패해도 앞선 색인을 지우지 않는다(잠긴·저장 중인 파일)."""
         path = os.path.abspath(os.fspath(path))
         from .rules import excluded_name
         if excluded_name(os.path.basename(path)):
@@ -1284,20 +1305,8 @@ class ContentSearchIndex:
             with self._lock:
                 # 본문 추출이 오래 걸릴 수 있으니, 그 전에 시간 한도를 넘긴 묶음 조각을 커밋해 둔다.
                 self._batch_flush_if_due()
-                self._ensure_paragraph_map()
-                old = self.db.execute(
-                    "SELECT size, mtime, hierarchy_schema_version FROM content_meta WHERE path=?",
-                    (path,)
-                ).fetchone()
-                if (
-                    old
-                    and old["size"] == size
-                    and old["mtime"] == mtime
-                    and (old["hierarchy_schema_version"] or 0) >= CURRENT_HIERARCHY_SCHEMA_VERSION
-                ):
-                    has_para = self.db.execute("SELECT 1 FROM content_paragraph_map WHERE path=? LIMIT 1", (path,)).fetchone()
-                    if has_para:
-                        return {"indexed": False, "error": None}
+                if self.is_current(path, stat):
+                    return {"indexed": False, "error": None}
 
             paragraphs = extract_paragraphs(path)
             if not paragraphs:
@@ -1343,7 +1352,8 @@ class ContentSearchIndex:
             return {"indexed": True, "error": None}
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
-            if not os.path.isfile(path):  # 읽는 도중에 끊김: 앞서 색인한 본문을 지우지 않는다.
+            # 읽는 도중에 끊김: 앞서 색인한 본문을 지우지 않는다.
+            if keep_on_error or not os.path.isfile(path):
                 return {"indexed": False, "error": reason}
             with self._lock:
                 self._ensure_paragraph_map()
@@ -1401,6 +1411,7 @@ class ContentSearchIndex:
         txt·md·hwp는 Python 추출 기록에 문단 메타데이터가 없으므로 저장된 본문으로 바로 판정한다.
         hwpx·docx는 Python 추출로 메타데이터를 얻고, 문단 목록이 저장된 본문과 다르면 Python 전체 색인으로 대체한다.
         추출에 실패하면 이미 쓰인 본문 행은 지우지 않고 그대로 둔다(버전이 낮아 다음 색인 때 다시 시도).
+        파일을 열어야 하는데 온라인 전용이면 열지 않고 mode="cloud"로 돌려준다(내려받아진 뒤에 한다).
         """
         path = os.path.abspath(os.fspath(path))
         with self._lock:
@@ -1409,9 +1420,12 @@ class ContentSearchIndex:
                 "SELECT m.para_rowid, m.paragraph_index, f.body FROM content_paragraph_map m"
                 " JOIN content_paragraph_fts f ON f.rowid = m.para_rowid"
                 " WHERE m.path=? ORDER BY m.paragraph_index", (path,)).fetchall()
+        ext = Path(path).suffix.lower()
+        # 뒤에서 도는 색인·전송만 부른다. 본문 행이 없거나 hwpx·docx면 파일을 열어야 한다.
+        if (not rows or ext in {".hwpx", ".docx"}) and cloud_only_stat(path) is not None:
+            return {"indexed": False, "error": None, "mode": "cloud"}
         if not rows:
             return {**self.index_file(path), "mode": "reindexed"}
-        ext = Path(path).suffix.lower()
         try:
             if ext in {".hwpx", ".docx"}:
                 records = extract_paragraphs(path)

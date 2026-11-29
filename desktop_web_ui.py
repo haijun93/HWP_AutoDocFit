@@ -4542,6 +4542,7 @@ def run_webview(gui):
             return ConfigurationService(bridge._settings_store()).snapshot(running=gui.running).get('values', {})
 
         resident.sync_search(ktm_values)
+        resident.sync_realtime()
 
     # 창 아이콘: 지정하지 않으면 실행 파일(python.exe 또는 exe)의 아이콘을 쓴다.
     아이콘 = {"icon": APP_ICON} if APP_ICON and Path(APP_ICON).is_file() else {}

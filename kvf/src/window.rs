@@ -53,6 +53,8 @@ struct Ui {
     address_edit: bool,
     /// 영역 번호별 가상 항목(virtual.db). 그릴 때마다 읽지 않도록 바뀔 때만 다시 읽는다.
     virt: Vec<Vec<vf_store::VirtualItem>>,
+    /// 설정 파일을 열지 못해 기본값으로 동작 중. 이 동안에는 설정을 저장하지 않는다.
+    settings_unread: bool,
 }
 thread_local! {static UI:RefCell<Ui>=RefCell::new(Ui::default());}
 fn with<R>(f: impl FnOnce(&Ui) -> R) -> R {
@@ -73,6 +75,47 @@ pub fn snapshot() -> (String, Option<i64>, usize, String) {
             },
         )
     })
+}
+pub fn mark_unread() {
+    edit(|s| {
+        s.settings_unread = true;
+        s.last_operation = "설정 파일을 읽지 못해 창 설정을 저장하지 않습니다".into();
+    });
+}
+/// 설정 파일이 다시 읽히면 파일의 값을 화면에 적용하고 저장을 다시 시작한다.
+fn restore_unread() {
+    if !with(|s| s.settings_unread) {
+        return;
+    }
+    let Ok(settings) = Settings::try_load(&layout_path()) else {
+        return;
+    };
+    let Ok(layout) = try_load_layout() else {
+        return;
+    };
+    edit(|s| {
+        s.settings_unread = false;
+        s.last_operation.clear();
+        s.model.explorer = layout;
+    });
+    event(Event::SetSticky(settings.sticky));
+    let h = with(|s| s.hwnd);
+    if !h.is_null() {
+        if let Some(r) = settings.rect {
+            unsafe {
+                let mut monitor: MONITORINFO = std::mem::zeroed();
+                monitor.cbSize = std::mem::size_of_val(&monitor) as u32;
+                GetMonitorInfoW(
+                    MonitorFromPoint(POINT { x: r[0], y: r[1] }, MONITOR_DEFAULTTONEAREST),
+                    &mut monitor,
+                );
+                let r = place(Some(r), [r[0], r[1]], monitor.rcWork);
+                SetWindowPos(h, null_mut(), r[0], r[1], r[2], r[3], SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        topmost(h);
+        draw_later();
+    }
 }
 pub fn configure(owner: HWND, settings: &Settings) {
     edit(|s| s.owner = owner);
@@ -339,36 +382,40 @@ fn store_path() -> std::path::PathBuf {
     crate::paths::data_dir().join("virtual.db")
 }
 fn persist_layout(layout: &crate::vf_layout::Layout) -> Result<(), String> {
-    let p = layout_path();
-    let mut value = Settings::load(&p).value();
-    if let crate::json::Value::Obj(ref mut entries) = value {
-        entries.retain(|(k, _)| {
-            !matches!(
-                k.as_str(),
-                "layout_version" | "panel_count" | "layout" | "active_panel" | "split" | "panels"
-            )
-        });
-        if let crate::json::Value::Obj(layout) = layout.value() {
-            entries.extend(layout);
-        }
+    if with(|s| s.settings_unread) {
+        return Err("설정 파일을 읽지 못해 저장하지 않았습니다".into());
     }
-    crate::settings::write_changed(&p, &crate::json::to_string(&value))
+    crate::settings::save_layout(&layout_path(), layout)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
-fn load_layout() -> crate::vf_layout::Layout {
-    let p = layout_path();
-    match std::fs::read_to_string(&p) {
-        Ok(text)
-            if crate::json::parse(&text)
-                .and_then(|v| v.num("panel_count"))
-                .is_some() =>
+/// 파일이 없으면 기본 배치. 있는데 열지 못하면 Err.
+fn try_load_layout() -> std::io::Result<crate::vf_layout::Layout> {
+    let bytes = match std::fs::read(layout_path()) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(e),
+    };
+    let Ok(text) = String::from_utf8(bytes) else {
+        return Ok(Default::default());
+    };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    Ok(
+        if crate::json::parse(text)
+            .and_then(|v| v.num("panel_count"))
+            .is_some()
         {
-            crate::vf_layout::Layout::parse(&text)
-        }
-        Ok(text) => crate::vf_layout::Layout::migrate_legacy(&text),
-        Err(_) => crate::vf_layout::Layout::default(),
-    }
+            crate::vf_layout::Layout::parse(text)
+        } else {
+            crate::vf_layout::Layout::migrate_legacy(text)
+        },
+    )
+}
+fn load_layout() -> crate::vf_layout::Layout {
+    try_load_layout().unwrap_or_else(|_| {
+        mark_unread();
+        Default::default()
+    })
 }
 fn latest_operation_id() -> String {
     vf_store::Store::open(&store_path())
@@ -504,28 +551,28 @@ fn query() {
 }
 fn save() {
     let h = with(|s| s.hwnd);
-    if h.is_null() {
+    // 기본값으로 만든 화면은 파일에 쓰지 않는다.
+    if h.is_null() || with(|s| s.settings_unread) {
         return;
     }
-    let p = crate::paths::data_dir().join("settings.json");
-    let mut settings = Settings::load(&p);
-    settings.sticky = with(|s| s.model.sticky);
-    settings.last_box =
-        with(|s| s.model.view.context().and_then(|c| c.box_id)).or(settings.last_box);
+    let sticky = with(|s| s.model.sticky);
+    let last_box = with(|s| s.model.view.context().and_then(|c| c.box_id));
+    let mut rect = None;
     unsafe {
         if IsZoomed(h) == 0 {
             let mut r: RECT = std::mem::zeroed();
             if GetWindowRect(h, &mut r) != 0 {
-                settings.rect = Some([r.left, r.top, r.right - r.left, r.bottom - r.top]);
+                rect = Some([r.left, r.top, r.right - r.left, r.bottom - r.top]);
             }
         }
     }
-    if let Err(e) = settings.save(&p) {
+    if let Err(e) = crate::settings::save_window(&layout_path(), sticky, last_box, rect) {
         notify(&format!("창 설정 저장 실패: {e}"));
     }
 }
 fn ensure() -> Result<(), String> {
     if !with(|s| s.hwnd).is_null() {
+        restore_unread();
         return Ok(());
     }
     unsafe {
@@ -546,7 +593,10 @@ fn ensure() -> Result<(), String> {
         if RegisterClassW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
             return Err("목록 창 등록 실패".into());
         }
-        let settings = Settings::load(&crate::paths::data_dir().join("settings.json"));
+        let settings = Settings::try_load(&layout_path()).unwrap_or_else(|_| {
+            mark_unread();
+            Settings::default()
+        });
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
         let mut monitor: MONITORINFO = std::mem::zeroed();
@@ -570,12 +620,16 @@ fn ensure() -> Result<(), String> {
         if h.is_null() {
             return Err("목록 창 생성 실패".into());
         }
+        // load_layout 은 Ui 를 고칠 수 있으므로 빌림 밖에서 읽는다.
+        let layout = load_layout();
         edit(|s| {
             s.hwnd = h;
-            s.model.explorer = load_layout();
+            s.model.explorer = layout;
         });
         frame::style_frame(h);
         topmost(h);
+        // 앞서(시작·다시 읽기 때) 열지 못한 설정이 이제 읽히면 적용한다.
+        restore_unread();
         Ok(())
     }
 }
@@ -1832,8 +1886,47 @@ mod integration_tests {
             }
         }
     }
+    // 두 시험이 같은 환경 변수·시험 폴더를 쓰므로 차례로 돈다.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    #[test]
+    fn unreadable_settings_are_not_replaced_by_window_defaults() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let _fixture = Isolated::new();
+        let path = layout_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut layout = crate::vf_layout::Layout::for_count(2);
+        layout.panels[1].query = "합성".into();
+        let mut value = Settings { sticky: true, rect: Some([10, 20, 700, 500]), ..Settings::default() }.value();
+        if let (crate::json::Value::Obj(entries), crate::json::Value::Obj(extra)) = (&mut value, layout.value()) {
+            entries.extend(extra);
+        }
+        let before = crate::json::to_string(&value);
+        std::fs::write(&path, &before).unwrap();
+        // 읽기만 막힌 상태에서 창을 열고 닫는다.
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(2).open(&path).unwrap();
+        configure(null_mut(), &Settings::default());
+        call(Caller::SecondRun);
+        assert!(!with(|s| s.hwnd).is_null());
+        close();
+        let refused = persist_layout(&crate::vf_layout::Layout::default());
+        drop(lock);
+        // 다시 읽히게 된 뒤에도, 기본값으로 만든 화면을 그대로 저장하지 않는다.
+        save();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(refused.is_err());
+        // 다음에 열 때 파일의 값을 다시 적용하고 저장도 다시 한다.
+        call(Caller::SecondRun);
+        assert!(with(|s| s.model.sticky));
+        assert_eq!(with(|s| s.model.explorer.panel_count), 2);
+        close();
+        let after = std::fs::read_to_string(&path).unwrap();
+        assert!(Settings::parse(&after).sticky);
+        assert_eq!(crate::vf_layout::Layout::parse(&after).panel_count, 2);
+    }
     #[test]
     fn isolated_window_events_and_rendering() {
+        let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let fixture = Isolated::new();
         let db = crate::sqlite::Connection::open(
             fixture.root.join("library/library.db").to_str().unwrap(),

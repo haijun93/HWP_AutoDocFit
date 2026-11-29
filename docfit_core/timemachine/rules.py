@@ -82,8 +82,17 @@ class Rules:
 
 
 def cloud_only(attributes):
-    """OneDrive '클라우드에만 있음': 내용을 읽으면 내려받기가 시작되므로 썸네일을 만들지 않는다."""
+    """OneDrive '클라우드에만 있음': 내용을 읽으면 내려받기가 시작되므로 뒤에서 도는 작업은 읽지 않는다."""
     return bool(attributes & _RECALL)
+
+
+def cloud_only_stat(path):
+    """지금 온라인 전용인 파일이면 stat 결과, 아니면(없거나 읽을 수 없는 경우 포함) None. 내용은 읽지 않는다."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return info if cloud_only(getattr(info, "st_file_attributes", 0)) else None
 
 
 def excluded_name(name):

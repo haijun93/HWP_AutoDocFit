@@ -411,12 +411,17 @@ abstract interface class LibraryFileInfoApi {
   Future<Map<String, LibraryFileInfo>> fileInfo(List<String> itemIds);
 }
 
+/// 파일명 검색 결과와, 온라인 전용이라 내용을 읽지 않아 결과에 못 넣은 자료 수.
+abstract interface class LibraryCloudSearchApi {
+  Future<({List<LibrarySearchResult> results, int cloudSkipped})> searchContentWithCloud(String boxId, String query);
+}
+
 typedef LibraryBridgeCall =
     Future<Object?> Function(String method, List<Object?> args);
 
 /// Adapts screen models to klib's command and response schema.
 
-class BridgeLibraryApi implements LibraryApi, LibraryScanApi, LibraryDropApi, LibraryOpenApi, LibraryMemoApi, LibraryFileInfoApi, LibraryPrepareApi {
+class BridgeLibraryApi implements LibraryApi, LibraryScanApi, LibraryDropApi, LibraryOpenApi, LibraryMemoApi, LibraryFileInfoApi, LibraryPrepareApi, LibraryCloudSearchApi {
   BridgeLibraryApi(this._call);
 
   final LibraryBridgeCall _call;
@@ -781,27 +786,25 @@ class BridgeLibraryApi implements LibraryApi, LibraryScanApi, LibraryDropApi, Li
     String query, {
 
     int limit = 20,
-  }) async =>
-      ((await _request('item_search', {
-                'box_id': _id(boxId),
+  }) async => (await searchContentWithCloud(boxId, query, limit: limit)).results;
 
-                'query': query,
-
-                'limit': limit,
-              }))['items']
-              as List)
-          .map((e) {
-            final m = e as Map;
-
-            return LibrarySearchResult(
-              path: _workingPath(m),
-
-              name: _string(m['display_name']),
-
-              snippet: _string(m['snippet']),
-            );
-          })
-          .toList();
+  @override
+  Future<({List<LibrarySearchResult> results, int cloudSkipped})> searchContentWithCloud(
+    String boxId,
+    String query, {
+    int limit = 20,
+  }) async {
+    final response = await _request('item_search', {'box_id': _id(boxId), 'query': query, 'limit': limit});
+    final results = (response['items'] as List).map((e) {
+      final m = e as Map;
+      return LibrarySearchResult(
+        path: _workingPath(m),
+        name: _string(m['display_name']),
+        snippet: _string(m['snippet']),
+      );
+    }).toList();
+    return (results: results, cloudSkipped: (response['cloud_skipped'] as num?)?.toInt() ?? 0);
+  }
 }
 
 class InMemoryLibraryApi implements LibraryApi, LibraryMemoApi {

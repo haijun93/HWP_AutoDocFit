@@ -1,6 +1,7 @@
 """자료함 범위별 kfind 동기화. NBIDX1의 공개 파이프만 읽으며 DB를 공유하지 않는다.
 
 pending → seeding → synced, 오류 → failed, 변경 → pending.
+온라인 전용 원본은 읽지 않는다(내려받기 방지). 내용은 못 찾았다고 알리고, 이름이 맞으면 자료로 보인다.
 문서 키를 자료/출처에 귀속시켜 tm 및 다른 상자의 삭제와 충돌하지 않는다.
 """
 from __future__ import annotations
@@ -11,12 +12,21 @@ import json
 import os
 from pathlib import Path
 import threading
+import unicodedata
 from datetime import datetime
 from types import SimpleNamespace
 
 from docfit_core.timemachine import content_search as cs
 from docfit_core.timemachine import kfind_results
 from docfit_core.timemachine.kfind_records import doc_from_records
+from docfit_core.timemachine.rules import cloud_only
+
+CLOUD_NOTICE = "온라인 전용이라 내용은 찾지 못함"
+_CLOUD = object()  # 온라인 전용이라 본문을 읽지 않은 자료
+
+
+def _folded(text):
+    return unicodedata.normalize("NFC", str(text)).casefold()
 
 
 def _checked(request, payload):
@@ -31,6 +41,7 @@ class LibraryKfindSync:
         self.request, self.client = request, client
         self.documents, self._fingerprints, self._files = {}, {}, {}
         self._scope_keys = {}
+        self._cloud = {}  # 범위별: 마지막 동기화에서 읽지 않은 (자료, 이름, 경로)
         self._lock = threading.RLock()
         self._ids = itertools.count(1)
         self.state = dict(corpus="pending", engine="legacy", engine_reason="kfind_pending")
@@ -61,6 +72,7 @@ class LibraryKfindSync:
                 self.documents.pop(key, None)
                 self._fingerprints.pop(key, None)
             self._scope_keys.pop(scope, None)
+            self._cloud.pop(scope, None)
             self.invalidate()
 
     def _records(self, item):
@@ -76,6 +88,8 @@ class LibraryKfindSync:
             cached = self._files.get(item["id"])
             if cached and cached[0] == signature:
                 return path, cached[1], stat
+            if cloud_only(getattr(stat, "st_file_attributes", 0)):
+                return _CLOUD
             records = cs.extract_paragraphs(path)
             self._files[item["id"]] = (signature, records)
             return path, records, stat
@@ -92,6 +106,7 @@ class LibraryKfindSync:
         box_id = int(scope.split(":")[1])
         items = _checked(self.request, {"cmd": "box_get", "id": box_id})["items"]
         result = {}
+        unread = self._cloud[scope] = []
         for item in items:
             key = f"memo:{box_id}:{item['id']}"
             try:
@@ -103,6 +118,10 @@ class LibraryKfindSync:
                 raise
             if extracted is None:
                 continue
+            if extracted is _CLOUD:  # 예전 색인은 바뀐 본문일 수 있어 sync 가 지운다.
+                path = item.get("managed_path") or item.get("source_path")
+                unread.append((item, item.get("display_name") or Path(path).name, path))
+                continue
             path, records, stat = extracted
             ref_date = datetime.fromtimestamp(max(stat.st_ctime, stat.st_mtime)).strftime("%Y-%m-%d")
             ingest = doc_from_records(path or key, records, stat, ref_date, [scope])
@@ -111,6 +130,26 @@ class LibraryKfindSync:
             doc["item"] = item
             result[key] = (ingest, doc)
         return result
+
+    def _cloud_matches(self, scope, parsed, limit):
+        """읽지 않은 자료 중 (이름이 맞아 항목으로 보일 것, 나머지 개수)."""
+        listed, skipped = [], 0
+        wanted = [_folded(t) for t in parsed["terms"] + parsed["phrases"] if t]
+        for item, name, path in self._cloud.get(scope, ()):
+            # 확장자·경로 조건 밖의 자료는 원래 찾는 대상이 아니다.
+            if parsed["ext"] and Path(path).suffix.lower().lstrip(".") not in parsed["ext"]:
+                continue
+            if not all(_folded(part) in _folded(path) for part in parsed["path"]):
+                continue
+            folded = _folded(name)
+            # 날짜 조건은 본문의 기준일이 필요해 이름만으로 판정하지 않고 개수로 알린다.
+            if (len(listed) < limit and wanted and not (parsed["after"] or parsed["before"])
+                    and all(t in folded for t in wanted)
+                    and not any(_folded(t) in folded for t in parsed["exclude"] if t)):
+                listed.append((item, name, path))
+            else:
+                skipped += 1
+        return listed, skipped
 
     @staticmethod
     def _metadata(ingest, records, name):
@@ -171,10 +210,11 @@ class LibraryKfindSync:
                 raise ValueError("legacy_near_filter")
             filters = {k: parsed[k] for k in ("ext", "path", "after", "before", "exclude", "phrases")}
             args = dict(filters=filters, request_id=next(self._ids))
+            limit = max(1, min(200, int(payload.get("limit", 20))))
+            listed, skipped = self._cloud_matches(scope, parsed, limit)
             if payload.get("count_only"):
                 response = self.client.count(" ".join(parsed["terms"]), scope, **args)
-                return {"ok": True, **response, **self.state}
-            limit = max(1, min(200, int(payload.get("limit", 20))))
+                return {"ok": True, **response, "cloud_skipped": skipped, **self.state}
             response = self.client.query(" ".join(parsed["terms"]), scope, top=limit, refs=3, **args)
             # 앱 재시작 전 삭제된 자료가 서비스에 남아도 현재 자료함 밖 결과를 표시하지 않는다.
             response = dict(response, hits=[h for h in response["hits"] if h["doc_key"] in collected])
@@ -187,9 +227,14 @@ class LibraryKfindSync:
                 for hit, row in zip(response["hits"][:limit], selected):
                     row.update(hits=row["paragraph_count"], pages=row["hit_pages"],
                                item_ids=[self.documents[hit["doc_key"]]["item"]["id"]])
+            if payload.get("cmd") == "item_search":
+                selected += [dict(item, snippet=CLOUD_NOTICE, cloud_only=True) for item, _, _ in listed]
+            else:
+                selected += [dict(path=path, name=name, title=name, snippet=CLOUD_NOTICE, item_ids=[item["id"]],
+                                  hits=0, pages=[], cloud_only=True) for item, name, path in listed]
             return dict(ok=True, **{"items" if payload.get("cmd") == "item_search" else "results": selected},
                         total_docs=response["total_docs"], total_sentences=response["total_sentences"],
-                        generation=response["generation"], **{k: v for k, v in self.state.items() if k != "generation"})
+                        generation=response["generation"], cloud_skipped=skipped, **{k: v for k, v in self.state.items() if k != "generation"})
 
 
 class NotebookKfindSync(LibraryKfindSync):

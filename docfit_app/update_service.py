@@ -6,6 +6,7 @@ from copy import deepcopy
 import hashlib
 import http.client
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -331,6 +332,16 @@ class UpdateService:
         finally:
             part.unlink(missing_ok=True)
 
+    def _stop_realtime_index(self):
+        """실시간 색인 상주 작업이 실행 파일을 붙잡지 않게 끝낸다. 새 앱이 켜질 때 다시 띄운다."""
+        try:
+            from docfit_app.kagent_client import data_dir
+            from docfit_app.realtime_control import request_stop
+            from docfit_app.realtime_lock import folder_for
+            request_stop(folder_for(data_dir() / "timeline-content.sqlite"))
+        except Exception:
+            logging.getLogger(__name__).warning("실시간 색인 종료 요청 실패", exc_info=True)
+
     def start_update(self):
         if self.running() or not self._begin():
             return False
@@ -347,6 +358,7 @@ class UpdateService:
                 self._set(step="available", message="문서 작업이 끝난 뒤 업데이트해 주세요.")
                 return False
             self._set(step="installing", message="설치를 시작했어요. 잠시 뒤 앱이 다시 열려요.")
+            self._stop_realtime_index()
             if kind == "setup":
                 from docfit_core.updater import launch_environment, powershell_command
                 self.launch(powershell_command(setup_script(), Installer=path, Sha256=item["sha256"],

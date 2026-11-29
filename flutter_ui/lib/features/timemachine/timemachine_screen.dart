@@ -11,6 +11,7 @@ import '../../core/api/abbreviation_api.dart' show ApiCall;
 import '../../core/hierarchy_ffi.dart';
 import '../../core/instant_search.dart';
 import 'idle_indexing_status.dart';
+import 'realtime_index_tile.dart';
 import 'search_engine_status.dart';
 import 'timemachine_colors.dart';
 import '../../core/theme/app_theme.dart';
@@ -634,14 +635,36 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     await _readContentStatus();
   }
   /// 색인 초기화: 저장된 본문 색인·검색 서비스 색인을 지우고 처음부터 다시 만든다(원본 파일은 그대로).
+  /// 연결이 끊긴 폴더의 본문 색인도 지워지므로, 창을 띄우기 직전의 상태를 알린다.
   Future<void> _resetContentIndex() async {
+    var offline = _offlineRoots;
+    try {
+      final status = await _api.command('status');
+      if (status['ok'] == true) offline = (status['offline_roots'] as List?) ?? const [];
+    } catch (_) {
+      // 확인하지 못하면 마지막으로 안 목록을 알린다.
+    }
+    if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         key: const ValueKey('tm-reset-index-dialog'),
         title: const Text('색인을 초기화할까요?'),
-        content: const Text('저장된 색인을 지우고 처음부터 다시 만듭니다. 원본 파일은 건드리지 않아요. '
-            '문서가 많으면 시간이 걸리고, 그동안 검색 결과가 일부만 나올 수 있어요.'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('저장된 색인을 지우고 처음부터 다시 만듭니다. 원본 파일은 건드리지 않아요. '
+                '문서가 많으면 시간이 걸리고, 그동안 검색 결과가 일부만 나올 수 있어요.'),
+            if (offline.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                    '연결이 끊긴 조사 폴더의 본문 색인도 지워지고, 다시 연결할 때까지 만들 수 없어요.\n'
+                    '${offline.map((root) => '• $root').join('\n')}',
+                    key: const ValueKey('tm-reset-index-offline'),
+                    style: TextStyle(color: TimemachineColors.of(dialogContext).error)),
+              ),
+          ]),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
           FilledButton(
@@ -966,6 +989,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     var idleIndexing = _settings?['idle_indexing'] != false;
     var idleSeconds = (_settings?['idle_seconds'] as num?)?.toInt() ?? 120;
     final secondsChoices = {...idleSecondsChoices, idleSeconds}.toList()..sort();
+    var realtime = _settings?['realtime_index'] == true;
     final saved=await showDialog<bool>(context:context,builder:(context)=>StatefulBuilder(builder:(context,update)=>AlertDialog(
       title:const Text('적용 확장자'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -975,11 +999,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         ListTile(contentPadding:EdgeInsets.zero,title:const Text('쉬는 시간 기준'),subtitle:const Text('키보드·마우스 입력이 없는 시간'),
           trailing:DropdownButton<int>(key:const ValueKey('tm-idle-seconds'),value:idleSeconds,onChanged:idleIndexing?(value){if(value!=null)update(()=>idleSeconds=value);}:null,
             items:[for(final seconds in secondsChoices) DropdownMenuItem(value:seconds,child:Text(idleSecondsLabel(seconds)))])),
+        RealtimeIndexTile(api:_api,value:realtime,onChanged:(value)=>update(()=>realtime=value)),
         ListTile(key:const ValueKey('tm-extra-folders'),contentPadding:EdgeInsets.zero,title:const Text('추가 폴더 (이동식·네트워크)'),subtitle:const Text('파일 이름 검색에만 더합니다.'),trailing:const Icon(Icons.chevron_right),onTap:_editExtraFolders),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('저장'))],
     )));
-    if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds);
+    if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds..['realtime_index']=realtime);
   }
   Future<void> _editExtraFolders() async {
     await showDialog<void>(context:context,builder:(context)=>ExtraFoldersDialog(api:_api,settings:Map<String,Object?>.from(_settings ?? {}),save:(next) async {
@@ -1768,6 +1793,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
             onPressed: _startContentIndex,
             icon: const Icon(Icons.play_arrow, size: 16),
             label: const Text('\uBCF8\uBB38 \uC0C9\uC778'),
+          ),
+        if (((_contentProgress['skipped_cloud'] as num?) ?? 0) > 0)
+          Tooltip(
+            message: '클라우드에만 있는 파일은 읽으면 내려받게 되어 본문을 색인하지 않았어요. 내려받은 파일은 다음 색인 때 넣어요.',
+            child: Text('온라인 전용 ${_contentProgress['skipped_cloud']}개는 내려받지 않았어요',
+                key: const ValueKey('tm-content-skipped-cloud'), style: const TextStyle(fontSize: 12)),
           ),
         if (!_contentIndexRunning)
           TextButton.icon(
