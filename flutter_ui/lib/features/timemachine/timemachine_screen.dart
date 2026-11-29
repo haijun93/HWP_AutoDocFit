@@ -1156,6 +1156,13 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                 TextButton(onPressed: () => setState(() => _contentReindexDismissed = true), child: const Text('닫기')),
               ],
             ),
+          if (_offlineRoots.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              child: Text('연결 안 됨: ${_offlineRoots.join(', ')} (설정과 기존 색인은 그대로 둡니다)',
+                  key: const ValueKey('tm-offline-roots'), maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: TimemachineColors.of(context).error)),
+            ),
           if (_error != null)
             MaterialBanner(
               content: Text(_error!),
@@ -1731,12 +1738,14 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
       ),
     );
   }
+  /// 지금 열 수 없는 조사 폴더(설정 응답의 offline_roots).
+  List<Object?> get _offlineRoots => (_settings?['offline_roots'] as List?) ?? const [];
   Widget _disabledView() {
     final roots = (_settings?['roots'] as List?) ?? const [];
     final disconnected = _error?.contains('연결하지 못했습니다') == true;
     return Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Card(child:Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text('몽땅검색',style:Theme.of(context).textTheme.headlineSmall), const SizedBox(height:8), const Text('켜면 선택한 폴더의 문서 정보만 색인해 시간순으로 찾아볼 수 있습니다.'), const SizedBox(height:16), const Text('조사 폴더'),
-      for(final root in roots) Row(children:[Expanded(child:Text('• $root')),IconButton(tooltip:'조사 폴더 삭제',onPressed:(){final next=Map<String,Object?>.from(_settings!)..['roots']=List<String>.from(roots.cast<String>())..remove(root);_saveSettings(next);},icon:const Icon(Icons.close))]),
+      for(final root in roots) Row(children:[Expanded(child:Text(_offlineRoots.contains(root) ? '• $root (연결 안 됨)' : '• $root')),IconButton(tooltip:'조사 폴더 삭제',onPressed:(){final next=Map<String,Object?>.from(_settings!)..['roots']=List<String>.from(roots.cast<String>())..remove(root);_saveSettings(next);},icon:const Icon(Icons.close))]),
       OutlinedButton.icon(onPressed:_addRoot,icon:const Icon(Icons.folder_open),label:const Text('조사 폴더 추가')),
       const SizedBox(height:16), FilledButton.icon(onPressed:_enable,icon:const Icon(Icons.power_settings_new),label:const Text('켜기')),
       if (_error != null) Text(_error!,style:TextStyle(color:TimemachineColors.of(context).error)),

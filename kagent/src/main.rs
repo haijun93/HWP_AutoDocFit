@@ -78,6 +78,8 @@ pub enum TimelineMsg {
     Reconfigure {
         generation: u64,
         roots: Vec<String>,
+        /// 설정에 있는 조사 폴더 전체(지금 열 수 없는 것 포함). 색인 정리 기준.
+        configured: Vec<String>,
         mtime_only: bool,
     },
     ScanRoot {
@@ -242,7 +244,7 @@ fn timeline_worker(rx: std::sync::mpsc::Receiver<TimelineMsg>) {
 
     for msg in rx {
         match msg {
-            TimelineMsg::Reconfigure { generation, roots, mtime_only } => {
+            TimelineMsg::Reconfigure { generation, roots, configured, mtime_only } => {
                 if generation < app().timeline_generation.load(Ordering::Relaxed) {
                     continue;
                 }
@@ -258,7 +260,7 @@ fn timeline_worker(rx: std::sync::mpsc::Receiver<TimelineMsg>) {
                     }
                     if let Some(t) = tl.as_mut() {
                         t.mtime_only = mtime_only;
-                        let _ = t.drop_other_roots(&active_roots);
+                        let _ = t.drop_other_roots(&configured);
                         let count = t.count();
                         app().timeline_files.store(count, Ordering::Relaxed);
                     }
@@ -336,8 +338,9 @@ pub fn restart_watchers() {
         }
     }
     *app().capture_plan.lock().unwrap() = plan;
+    // 지금 열 수 없는 폴더는 훑기·감시만 건너뛴다. 색인 정리는 설정 전체(configured)를 기준으로 한다.
     let timeline_roots: Vec<String> =
-        settings.timeline_roots.iter().filter(|r| std::path::Path::new(r).is_dir()).cloned().collect();
+        settings.timeline_roots.iter().filter(|r| timeline::usable_root(r)).cloned().collect();
 
     // 새 세대 번호 발급 (이전 세대의 진행 중 스캔 및 알림은 stale 처리됨)
     let generation = app().timeline_generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -347,6 +350,7 @@ pub fn restart_watchers() {
         let _ = tx.send(TimelineMsg::Reconfigure {
             generation,
             roots: timeline_roots.clone(),
+            configured: settings.timeline_roots.clone(),
             mtime_only: settings.timeline_mtime_only,
         });
     }

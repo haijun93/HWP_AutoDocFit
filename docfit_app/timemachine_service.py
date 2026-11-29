@@ -10,6 +10,7 @@ import math
 import os
 import queue
 import secrets
+import shutil
 import stat
 import subprocess
 import tempfile
@@ -29,7 +30,7 @@ from docfit_core.timemachine.kfind_results import to_keyword_rows, to_hierarchy_
 from docfit_core.timemachine.related import related_documents
 from docfit_core.timemachine.related_query import parse_related_query
 from docfit_core.timemachine.rules import DEFAULT_EXTENSIONS, EXCLUDED_DIRS, IMAGE_EXTENSIONS, KINDS, Rules, SUPPORTED_EXTENSIONS, excluded_name
-from docfit_core.timemachine.scan import default_roots, scan_roots
+from docfit_core.timemachine.scan import default_roots, listable, scan_roots
 from docfit_core.timemachine.store import Store
 from . import extra_name_folders, file_name_index
 from .idle_gate import DEFAULT_IDLE_SECONDS, clamp_idle_seconds
@@ -47,12 +48,15 @@ CONTENT_IDLE_JOB = "timemachine-content"
 CONTENT_IDLE_EVERY_SECONDS = 1800
 RECOVERY_SEED_DELAY_SECONDS = 30
 EXTRA_OPEN_SECONDS = 5.0       # 추가 폴더의 결과를 열기 전 확인에 기다리는 시간
+ROOT_PROBE_SECONDS = 2.0       # 조사 폴더 연결 확인을 화면 응답이 기다리는 시간(끊긴 공유는 뒤에서 마저 본다)
 
 
 ALLOWED_FEATURES = frozenset(("rename_batch", "convert", "document_edit"))
 
 
 class TimemachineService:
+    _root_states = {}  # 인스턴스마다 __init__ 에서 새로 만든다.
+
     def __init__(self, settings_root, *, db_path=None, agent=None, opener=None,
                  revealer=None, scanner=scan_roots, thumb_dir=None, feature_api=None,
                  developer_mode=None, idle_scheduler=None, kfind_client=None, search_engine_provider=None,
@@ -105,7 +109,12 @@ class TimemachineService:
         self._rescan = False
         self._content_idle_ctx = None
         self.content_work_busy = None
+        # 조사 폴더 상태: 설정에는 남기되 offline(열 수 없음)은 건너뛰고, blocked(링크·정션·폴더 아님)는 쓰지 않는다.
+        self._root_states = {}
+        self._root_probes = {}
+        self._settings_unread = False
         self._settings = self._load_settings()
+        self._probe_roots()
         # 추가 폴더(이동식·네트워크) 파일명 색인: 이 프로세스(사용자 권한)에서만. 목록이 없으면 스레드도 없다.
         self.extra_folders = extra_folders if extra_folders is not None else extra_name_folders.ExtraNameFolders()
         self._configure_extra_folders()
@@ -134,7 +143,7 @@ class TimemachineService:
         try:
             if self._closing:
                 return
-            if self.content_index.needs_reindex_count(roots=self._settings["roots"]) > 0:
+            if self.content_index.needs_reindex_count(roots=self._usable_roots()) > 0:
                 self._schedule_content_refresh()
             elif self._auto_refresh_enabled() and self._content_index_needs_work():
                 refresh_timer = threading.Timer(0.25, self._kick_auto_content_refresh)
@@ -240,7 +249,7 @@ class TimemachineService:
             self._engine_state.update(corpus="seeding", engine="legacy", engine_reason="kfind_seeding")
         try:
             initial_status = self.kfind.status()
-            paths = self.content_index.indexed_paths(roots=self._settings["roots"]) if self._settings["roots"] else []
+            paths = self.content_index.indexed_paths(roots=self._usable_roots()) if self._settings["roots"] else []
             # 기존 kfind 색인도 파일 형식·폴더 비트맵이 비어 있으므로 앱 메타 판으로 재전송 대상을 합친다.
             stale_keys = set()
             if (initial_status.get("docs", initial_status.get("count", 0))
@@ -372,19 +381,19 @@ class TimemachineService:
     def _content_index_needs_work(self):
         if not self._content_auto_enabled():
             return False
-        return (not self.content_index.indexed_paths(roots=self._settings["roots"]) or
-                self.content_index.needs_reindex_count(roots=self._settings["roots"]) > 0)
+        return (not self.content_index.indexed_paths(roots=self._usable_roots()) or
+                self.content_index.needs_reindex_count(roots=self._usable_roots()) > 0)
 
     def _content_reindex_paths(self):
         return self.content_index.stale_hierarchy_paths(
-            self.content_index.indexed_paths(roots=self._settings["roots"]))
+            self.content_index.indexed_paths(roots=self._usable_roots()))
 
     def _auto_refresh_enabled(self):
         return self._content_auto_enabled() and self.idle_scheduler is not None
 
     def _schedule_content_refresh(self, *, allow_empty=False):
         """자동 재색인 요청 한 곳: 쉬는 시간 색인이 켜져 있으면 스케줄러에 맡기고, 아니면 예전처럼 곧바로."""
-        if self._idle_indexing_on() and (allow_empty or self.content_index.indexed_paths(roots=self._settings["roots"])):
+        if self._idle_indexing_on() and (allow_empty or self.content_index.indexed_paths(roots=self._usable_roots())):
             self.idle_scheduler.request(CONTENT_IDLE_JOB)
         else:
             self._refresh_content_index_async(allow_empty=allow_empty)
@@ -521,7 +530,7 @@ class TimemachineService:
             state["yielded"] = True
         idle = self.idle_scheduler.status() if self.idle_scheduler is not None else None
         return {"ok": True, **state, "idle": idle, **self._engine_status(),
-                **self.search_backend.status(roots=self._settings["roots"])}
+                **self.search_backend.status(roots=self._usable_roots())}
 
     @staticmethod
     def _new_content_state(*, running, phase, trigger):
@@ -572,6 +581,7 @@ class TimemachineService:
 
         rules = Rules(extensions=extensions, extra_extensions=extensions)  # 본문 색인 확장자(예: txt)는 타임라인 종류에 없어도 색인한다
         try:
+            roots = [root for root in roots if self._check_root(root) != "blocked"]
             rust_paths, python_paths, stale_paths = [], [], []
             for root in roots:
                 for folder, dirs, files in os.walk(root, followlinks=False):
@@ -655,9 +665,9 @@ class TimemachineService:
                     self.search_backend.remove_file(path)
                     self._kfind_sync(path, {"removed": True})
             # 연결이 끊긴 드라이브의 문서는 지워진 것으로 보지 않는다.
-            available = [os.path.normcase(os.path.abspath(root)) + os.sep for root in roots if os.path.isdir(root)]
-            active_roots = [os.path.normcase(os.path.abspath(root)) + os.sep
-                            for root in self._settings["roots"] if os.path.isdir(root)]
+            available = [os.path.normcase(os.path.abspath(root)) + os.sep for root in roots if listable(root)]
+            # '설정에서 빠짐'은 설정만 보고 판단한다. 지금 열리는지는 available 이 맡는다.
+            active_roots = [os.path.normcase(os.path.abspath(root)) + os.sep for root in self._settings["roots"]]
             with self._content_lock:
                 pending = tuple(self._content_pending_roots or ())
             for path in pending:
@@ -667,7 +677,13 @@ class TimemachineService:
                 in_scan_roots = normalized.startswith(tuple(available))
                 in_active_roots = normalized.startswith(tuple(active_roots))
                 extension_allowed = Path(path).suffix.lower().lstrip(".") in self._settings["extensions"]
-                if in_scan_roots and (not in_active_roots or not extension_allowed or not os.path.exists(path)):
+                if not in_scan_roots:
+                    continue
+                missing = in_active_roots and extension_allowed and not os.path.exists(path)
+                # 확인하는 사이에 끊겼으면 '파일이 지워졌다'고 보지 않는다.
+                if missing and not all(listable(root) for root in available if normalized.startswith(root)):
+                    continue
+                if not in_active_roots or not extension_allowed or missing:
                     self.search_backend.remove_file(path)
                     self._kfind_sync(path, {"removed": True})
             if not cancel_event.is_set():
@@ -691,7 +707,7 @@ class TimemachineService:
                     self._content_idle_ctx.promote()
                     self._content_state.update(trigger="manual", yielded=False)
                 return self.content_status()
-            self._content_pending_roots = set(self.content_index.indexed_paths(roots=self._settings["roots"]))
+            self._content_pending_roots = set(self.content_index.indexed_paths(roots=self._usable_roots()))
             cancel_event = threading.Event()
             self._content_cancel = cancel_event
             self._content_state = self._new_content_state(
@@ -782,26 +798,136 @@ class TimemachineService:
             return self.content_status()
 
     def _load_settings(self):
+        try:
+            text = self.settings_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return self._defaults()
+        except (OSError, UnicodeError):
+            self._settings_unread = True
+            logging.getLogger(__name__).warning("몽땅검색 설정을 읽지 못했습니다.", exc_info=True)
+            return self._defaults()
+        return self._parse_settings(text)[0]
+
+    def _parse_settings(self, text):
+        """(설정, 온전한가). 값마다 따로 읽어 하나가 잘못돼도 나머지를 잃지 않는다. 조사 폴더가 열리는지는 보지 않는다."""
         defaults = self._defaults()
         try:
-            data = json.loads(self.settings_path.read_text(encoding="utf-8"))
-            roots = data["roots"]
-            mode = data["time_mode"]
-            enabled = data["enabled"]
-            roots = self._validate_roots(roots)
-            if mode not in ("max", "mtime") or type(enabled) is not bool:
-                raise ValueError("settings")
-            extensions = self._validate_extensions(data.get("extensions", list(DEFAULT_EXTENSIONS)))
-            rust_content_index = data.get("rust_content_index", True)
-            if type(rust_content_index) is not bool: raise ValueError("settings")
-            extra = self._stored_extra_folders(data.get("extra_name_folders"))
-            return {**({"extra_name_folders": extra} if extra else {}),
+            data = json.loads(text)
+        except ValueError:
+            return defaults, False
+        if not isinstance(data, dict):
+            return defaults, False
+        bad = []
+
+        def value(key, valid, fallback, *, required=False):
+            if key in data and valid(data[key]):
+                return data[key]
+            if required or key in data:
+                bad.append(key)
+            return fallback
+
+        raw = value("roots", lambda v: isinstance(v, list), None, required=True)
+        roots, seen = [], set()
+        for item in raw or []:
+            try:
+                path = self._normalize_root(item)
+            except ValueError:
+                bad.append("roots")
+                continue
+            if self._root_key(path) not in seen:
+                seen.add(self._root_key(path))
+                roots.append(path)
+        if len(roots) > 20:
+            bad.append("roots")
+            del roots[20:]
+        enabled = value("enabled", lambda v: type(v) is bool, False, required=True)
+        if raw is None:  # 폴더 목록을 알 수 없으면 기본 폴더를 보이되 스스로 색인하지는 않는다.
+            roots, enabled = defaults["roots"], False
+        mode = value("time_mode", lambda v: v in ("max", "mtime"), defaults["time_mode"], required=True)
+        listed = value("extensions", lambda v: isinstance(v, list), list(DEFAULT_EXTENSIONS))
+        known = [v for v in listed if isinstance(v, str) and v.lower().lstrip(".") in SUPPORTED_EXTENSIONS]
+        if not known or len(known) != len(listed):
+            bad.append("extensions")
+        extensions = self._validate_extensions(known or list(DEFAULT_EXTENSIONS))
+        engine = value("search_engine", lambda v: v in ("legacy", "kfind", "shadow"), "kfind")
+        rust_content_index = value("rust_content_index", lambda v: type(v) is bool, True)
+        stored_extra = value("extra_name_folders", lambda v: isinstance(v, list), [])
+        extra = self._stored_extra_folders(stored_extra)
+        if len(extra) != len(stored_extra):
+            bad.append("extra_name_folders")
+        settings = {**({"extra_name_folders": extra} if extra else {}),
                     "roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
-                    "search_engine": data.get("search_engine", "kfind") if data.get("search_engine") in {"legacy", "kfind", "shadow"} else "kfind",
-                    "rust_content_index": rust_content_index, "unified_view": data.get("unified_view") is True,
-                    **self._idle_values(data, defaults)}
-        except (OSError, ValueError, TypeError, KeyError):
-            return defaults
+                    "search_engine": engine, "rust_content_index": rust_content_index,
+                    "unified_view": data.get("unified_view") is True, **self._idle_values(data, defaults)}
+        return settings, not bad
+
+    @staticmethod
+    def _normalize_root(raw):
+        """조사 폴더 경로의 모양만 확인한다(디스크를 건드리지 않음)."""
+        if not isinstance(raw, str) or not os.path.isabs(raw):
+            raise ValueError("조사 폴더는 절대 경로로 지정해 주세요.")
+        path = os.path.abspath(raw)
+        if any(part.casefold() == "$recycle.bin" for part in Path(path).parts):
+            raise ValueError("Windows 휴지통($Recycle.Bin)은 몽땅검색 조사 폴더로 선택할 수 없습니다.")
+        return path
+
+    @staticmethod
+    def _root_state(path):
+        """ok | offline(열 수 없음) | blocked(링크·정션·폴더 아님). 설정에 새로 넣을 때와 같은 기준이다."""
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return "offline"
+        attributes = getattr(info, "st_file_attributes", 0)
+        if (not stat.S_ISDIR(info.st_mode) or os.path.islink(path) or
+                attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
+            return "blocked"
+        return "ok"
+
+    def _check_root(self, root):
+        """지금 상태를 보고 기억한다. 연결이 끊긴 공유에서는 오래 걸릴 수 있다."""
+        state = self._root_state(root)
+        key = self._root_key(root)
+        # 한 번 막은 폴더는 보통 폴더로 확인되기 전에는 풀지 않는다(끊겼다고 풀리면 안 된다).
+        if not (state == "offline" and self._root_states.get(key) == "blocked"):
+            self._root_states[key] = state
+        return self._root_states[key]
+
+    def _probe_roots(self):
+        """모든 조사 폴더를 뒤에서 확인하고 ROOT_PROBE_SECONDS 까지만 기다린다. 응답이 없으면 offline.
+
+        앞선 확인이 아직 막혀 있는 폴더는 다시 기다리지 않는다(상태 조회가 매번 늦어지지 않게)."""
+        started = []
+        for root in self._settings["roots"]:
+            key = self._root_key(root)
+            worker = self._root_probes.get(key)
+            if worker is None or not worker.is_alive():
+                worker = threading.Thread(target=self._check_root, args=(root,),
+                                          name="timemachine-root-probe", daemon=True)
+                self._root_probes[key] = worker
+                worker.start()
+                started.append((key, worker))
+        deadline = time.monotonic() + ROOT_PROBE_SECONDS
+        for key, worker in started:
+            worker.join(max(0.0, deadline - time.monotonic()))
+            if worker.is_alive() and self._root_states.get(key) != "blocked":
+                self._root_states[key] = "offline"
+
+    def _offline_status(self):
+        offline = [root for root in self._settings["roots"]
+                   if self._root_states.get(self._root_key(root), "ok") != "ok"]
+        return {"offline_roots": offline} if offline else {}
+
+    def _usable_roots(self):
+        """검색·열기·색인에 쓰는 조사 폴더. 연결이 끊긴 폴더는 남는다(기존 색인을 계속 보인다)."""
+        configured = self._settings["roots"]
+        if "blocked" not in self._root_states.values():
+            return configured
+        usable = [root for root in configured if self._root_states.get(self._root_key(root)) != "blocked"]
+        if configured and not usable:
+            # 빈 목록은 색인 조회에서 '전체'를 뜻하므로, 아무것도 들지 않는 경로 하나를 준다.
+            return [os.path.abspath(self.settings_root / ".no-usable-root")]
+        return usable
 
     @staticmethod
     def _root_key(path):
@@ -823,7 +949,7 @@ class TimemachineService:
         if not isinstance(path, str) or not os.path.isabs(path):
             return False
         normalized_stored_root = self._root_key(stored_root) if isinstance(stored_root, str) else None
-        for root in self._settings["roots"]:
+        for root in self._usable_roots():
             if normalized_stored_root is not None and self._root_key(root) != normalized_stored_root:
                 continue
             try:
@@ -836,6 +962,21 @@ class TimemachineService:
                 continue
         return False
 
+    def _roots_containing(self, path):
+        if not isinstance(path, str) or not os.path.isabs(path):
+            return []
+        return [root for root in self._settings["roots"] if path_is_within(path, root)]
+
+    def _recheck_roots_of(self, path):
+        """파일을 만지기 직전: 그 파일이 든 조사 폴더가 그새 링크·정션으로 바뀌지 않았는지 다시 본다."""
+        for root in self._roots_containing(path):
+            self._check_root(root)
+
+    def _offline_root_of(self, path):
+        """파일이 안 보이는 까닭이 조사 폴더를 열 수 없어서인가(그러면 색인 항목을 숨기지 않는다)."""
+        roots = self._roots_containing(path)
+        return bool(roots) and not any(listable(root) for root in roots)
+
     @staticmethod
     def _real_path_under_root(path, root):
         try:
@@ -845,24 +986,19 @@ class TimemachineService:
             return False
 
     @staticmethod
-    def _validate_roots(roots):
+    def _validate_roots(roots, known=()):
         if not isinstance(roots, list) or len(roots) > 20:
             raise ValueError("조사 폴더는 최대 20개까지 지정할 수 있습니다.")
         result, seen = [], set()
         for raw in roots:
-            if not isinstance(raw, str) or not os.path.isabs(raw):
-                raise ValueError("조사 폴더는 절대 경로로 지정해 주세요.")
-            path = os.path.abspath(raw)
-            if any(part.casefold() == "$recycle.bin" for part in Path(path).parts):
-                raise ValueError("Windows 휴지통($Recycle.Bin)은 몽땅검색 조사 폴더로 선택할 수 없습니다.")
-            try:
-                info = os.lstat(path)
-            except OSError as exc:
-                raise ValueError("존재하는 폴더를 선택해 주세요.") from exc
-            attributes = getattr(info, "st_file_attributes", 0)
-            if (not stat.S_ISDIR(info.st_mode) or os.path.islink(path) or
-                    attributes & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)):
-                raise ValueError("심볼릭 링크나 정션이 아닌 폴더를 선택해 주세요.")
+            path = TimemachineService._normalize_root(raw)
+            # 이미 설정에 있는 폴더는 지금 열 수 없어도 그대로 둔다. 새로 넣는 폴더만 확인한다.
+            if TimemachineService._root_key(path) not in known:
+                state = TimemachineService._root_state(path)
+                if state == "offline":
+                    raise ValueError("존재하는 폴더를 선택해 주세요.")
+                if state == "blocked":
+                    raise ValueError("심볼릭 링크나 정션이 아닌 폴더를 선택해 주세요.")
             key = TimemachineService._root_key(path)
             if key not in seen:
                 result.append(path)
@@ -922,8 +1058,30 @@ class TimemachineService:
                 result.append(ext)
         return result
 
+    def _preserve_damaged_settings(self):
+        """덮어쓰기 전에, 온전히 읽지 못하는 설정 파일은 사본으로 남긴다. 남기지 못하면 저장하지 않는다."""
+        if not self.settings_path.exists():
+            return
+        if not self._settings_unread:
+            try:
+                if self._parse_settings(self.settings_path.read_text(encoding="utf-8"))[1]:
+                    return
+            except UnicodeError:
+                pass
+        prefix = f"{self.settings_path.name}.broken-{time.strftime('%Y%m%d-%H%M%S')}-"
+        fd, copy = tempfile.mkstemp(prefix=prefix, dir=self.settings_root)
+        try:
+            with os.fdopen(fd, "wb") as target, self.settings_path.open("rb") as source:
+                shutil.copyfileobj(source, target)
+        except BaseException:
+            os.unlink(copy)
+            raise
+        self._settings_unread = False
+        logging.getLogger(__name__).warning("읽지 못한 몽땅검색 설정을 %s 로 남겼습니다.", Path(copy).name)
+
     def _save_settings(self, settings):
         self.settings_root.mkdir(parents=True, exist_ok=True)
+        self._preserve_damaged_settings()
         fd, temporary = tempfile.mkstemp(prefix="timemachine-", suffix=".tmp", dir=self.settings_root)
         try:
             with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -951,7 +1109,9 @@ class TimemachineService:
 
     def _filter_args(self, payload, *, range_required=False):
         kinds = payload.get("kinds")
-        roots = payload.get("roots", self._settings["roots"])
+        roots = payload.get("roots")
+        if roots is None:
+            roots = self._settings["roots"]
         query = payload.get("query", "")
         if kinds is not None and (not isinstance(kinds, list) or any(k not in KINDS for k in kinds)):
             raise ValueError("종류 필터를 확인해 주세요.")
@@ -961,6 +1121,7 @@ class TimemachineService:
             raise ValueError("현재 조사 폴더 안에서 선택해 주세요.")
         if not isinstance(query, str) or len(query) > 200:
             raise ValueError("이름 검색은 200자 이하로 입력해 주세요.")
+        roots = [root for root in roots if self._root_states.get(self._root_key(root)) != "blocked"]
         filters = {"kinds": kinds, "roots": roots, "query": query or None}
         if not range_required:
             return filters
@@ -972,11 +1133,12 @@ class TimemachineService:
         return start, end, filters
 
     def _status(self):
+        self._probe_roots()
         with self._scan_lock:
             scan = dict(self._scan_state, errors=list(self._scan_state["errors"]))
         return {"ok": True, **self._settings, "stats": self.store.stats(),
                 "agent_running": self._agent_running(), "watch": self._watch_mode(), "scan": scan,
-                **self._extra_status()}
+                **self._offline_status(), **self._extra_status()}
 
     def _watch_mode(self):
         """화면 표시용: 에이전트가 실제로 조사 폴더를 맡았을 때만 'agent'(켜져만 있으면 안 됨)."""
@@ -1024,17 +1186,19 @@ class TimemachineService:
             return False
 
     def _scan_worker(self, roots, mode):
+        requested = roots
         def progress(result):
             with self._scan_lock:
                 self._scan_state.update(seen=result.seen, written=result.written,
                                         removed=result.removed,
                                         errors=[str(item[1]) for item in result.errors])
         try:
+            roots = [root for root in requested if self._root_states.get(self._root_key(root)) != "blocked"]
             result = self.scanner(self.store, roots, Rules(time_mode=mode, extensions=self._settings["extensions"]), progress=progress)
             with self._settings_lock:
                 current = list(self._settings["roots"])
             retained = {self._root_key(root) for root in current}
-            for root in roots:
+            for root in requested:
                 if self._root_key(root) not in retained:
                     self.store.drop_root(root)
             with self._scan_lock:
@@ -1058,6 +1222,8 @@ class TimemachineService:
             return self._error("TM_DISABLED", "몽땅검색을 켠 뒤 다시 훑어 주세요.")
         if agent_ready is None:
             agent_ready = self._sync_agent()
+        # 링크로 바뀐 폴더는 훑기 전에 걸러야 한다(훑기 스레드는 여기서 본 상태를 쓴다).
+        self._probe_roots()
         with self._scan_lock:
             if self._closing:
                 return self._error("TM_SCAN_FAILED", "색인 작업을 시작하지 못했습니다.")
@@ -1089,7 +1255,7 @@ class TimemachineService:
             if self._content_state["running"] or (self._content_thread and self._content_thread.is_alive()):
                 return False
             # 본문 색인을 쓴 적이 없으면(색인이 비어 있으면) allow_empty가 아닐 때는 자동으로 시작하지 않는다.
-            pending = set(self.content_index.indexed_paths(roots=self._settings["roots"]))
+            pending = set(self.content_index.indexed_paths(roots=self._usable_roots()))
             if not pending and not allow_empty:
                 return False
             self._content_pending_roots = pending
@@ -1127,9 +1293,9 @@ class TimemachineService:
             if not self._settings["roots"]:
                 return []
             if hierarchy:
-                return self.search_backend.search(query, roots=self._settings["roots"], hierarchy=True,
+                return self.search_backend.search(query, roots=self._usable_roots(), hierarchy=True,
                     limit=limit, sort=sort, start=start, end=end)
-            return self.search_backend.search(query, roots=self._settings["roots"], hierarchy=False,
+            return self.search_backend.search(query, roots=self._usable_roots(), hierarchy=False,
                 limit=limit, offset=offset, sort=sort, start=start, end=end)
         def kfind_day(timestamp, *, end_boundary=False):
             if timestamp is None: return None
@@ -1234,7 +1400,7 @@ class TimemachineService:
             raise ValueError("결과 개수를 확인해 주세요.")
         if kinds is not None and (not isinstance(kinds, list) or any(k not in KINDS for k in kinds)):
             raise ValueError("종류 필터를 확인해 주세요.")
-        roots = self._settings["roots"]
+        roots = self._usable_roots()
         items = self.content_index.search_files(query, roots=roots, limit=limit, start=start, end=end,
                                                 kinds=kinds)
         names_query = getattr(self.kfind, "names_query", None)
@@ -1314,7 +1480,7 @@ class TimemachineService:
             dates = [int(datetime.fromtimestamp(start).strftime("%Y%m%d")),
                      int((datetime.fromtimestamp(end) - timedelta(microseconds=1)).strftime("%Y%m%d"))]
         with self._settings_lock:
-            roots = list(self._settings["roots"])
+            roots = list(self._usable_roots())
             extensions = list(self._settings["extensions"])
         if kinds:
             wanted = {ext.lstrip(".") for kind in kinds for ext in KINDS[kind]}
@@ -1340,9 +1506,11 @@ class TimemachineService:
         if action == "status":
             return self._status()
         if action == "settings_get" or (action == "settings" and not payload):
-            return {"ok": True, "settings": dict(self._settings, roots=list(self._settings["roots"]), search_engine=self._search_engine())}
+            return {"ok": True, "settings": dict(self._settings, roots=list(self._settings["roots"]), search_engine=self._search_engine(),
+                                                 **self._offline_status())}
         if action in ("settings_set", "settings"):
-            roots = self._validate_roots(payload.get("roots"))
+            roots = self._validate_roots(payload.get("roots"),
+                                         {self._root_key(root) for root in self._settings["roots"]})
             mode, enabled = payload.get("time_mode"), payload.get("enabled")
             if mode not in ("max", "mtime") or type(enabled) is not bool:
                 raise ValueError("설정 값을 확인해 주세요.")
@@ -1375,12 +1543,14 @@ class TimemachineService:
                 for root in old_roots:
                     if self._root_key(root) in removed:
                         self.store.drop_root(root)
+                        self._root_states.pop(self._root_key(root), None)
+            self._probe_roots()
             self._configure_idle()
             self._configure_extra_folders()
             agent_ready = self._sync_agent(force=True)
             if enabled and changed:
                 self._start_scan(agent_ready=agent_ready, restart=True)
-            return {"ok": True, "settings": dict(settings, roots=list(roots))}
+            return {"ok": True, "settings": dict(settings, roots=list(roots), **self._offline_status())}
         if action == "extra_folders_status":
             return {"ok": True, "extra_folders": self.extra_folders.status()}
         if action == "scan":
@@ -1389,6 +1559,7 @@ class TimemachineService:
             return self._unified(action, payload)
         if action == "content_index":
             path = payload.get("path")
+            self._recheck_roots_of(path)
             content_rules = Rules(extensions=self._settings["extensions"], extra_extensions=self._settings["extensions"])
             if (not isinstance(path, str) or not self._path_in_active_root(path) or
                     Path(path).suffix.lower().lstrip(".") not in self._settings["extensions"] or
@@ -1420,7 +1591,7 @@ class TimemachineService:
             if not isinstance(target, str) or not target.strip():
                 raise ValueError("Markdown 저장 경로를 확인해 주세요.")
             query = payload.get("query")
-            rows = self.search_backend.search(query, roots=self._settings["roots"], hierarchy=False,
+            rows = self.search_backend.search(query, roots=self._usable_roots(), hierarchy=False,
                 limit=payload.get("limit", 500), offset=payload.get("offset", 0))
             target_abs = os.path.normcase(os.path.abspath(target))
             if any(target_abs == os.path.normcase(os.path.abspath(item["path"])) for item in rows):
@@ -1449,13 +1620,14 @@ class TimemachineService:
                 # 검색어 위계검색(ISUI2): 화면 검색창은 기준 문서 없이 검색어만 보낸다.
                 # 문단 위계(제목 > 항목 > 본문)가 높은 곳에서 찾은 문서가 앞에 온다.
                 return self._related_query_search(query, payload)
+            self._recheck_roots_of(path)
             if not isinstance(path, str) or not self._path_in_active_root(path):
                 return self._error("INVALID_INPUT", "현재 조사 폴더의 문서를 선택해 주세요.")
             limit = payload.get("limit", 100)
             if type(limit) is not int or not 1 <= limit <= 200:
                 raise ValueError("결과 개수를 확인해 주세요.")
             exclusions = self.store.related_exclusions()
-            result = related_documents(self.content_index, path, roots=self._settings["roots"],
+            result = related_documents(self.content_index, path, roots=self._usable_roots(),
                                        excluded_pairs=exclusions,
                                        included_pairs=self.store.related_links(), limit=limit)
             # 경로는 내부 판정에만 쓰고 서비스 응답에는 노출하지 않는다.
@@ -1487,7 +1659,7 @@ class TimemachineService:
             self.store.set_related_link(left, right, included)
             return {"ok": True, "included": included}
         if action == "content_errors":
-            return {"ok": True, "items": self.content_index.errors(self._settings["roots"])}
+            return {"ok": True, "items": self.content_index.errors(self._usable_roots())}
         if action == "range":
             start, end, filters = self._filter_args(payload, range_required=True)
             newest = payload.get("newest_first", True)
@@ -1540,6 +1712,7 @@ class TimemachineService:
                 path = payload.get("path")
                 if not isinstance(path, str) or not path or not os.path.isabs(path):
                     raise ValueError("파일 항목을 확인해 주세요.")
+            self._recheck_roots_of(path)
             if not self._path_in_active_root(path, row.get("root") if row else None):
                 if row is None and self._settings.get("enabled"):
                     found = self.extra_folders.find(path)
@@ -1548,7 +1721,7 @@ class TimemachineService:
                 return self._error("TM_NOT_AVAILABLE", "현재 조사 폴더 안의 문서만 열 수 있습니다.")
             # 정션·심볼릭 링크를 통해 조사 폴더 밖으로 나가는 경로도 거부한다.
             real_path = os.path.realpath(path)
-            real_roots = [os.path.realpath(root) for root in self._settings["roots"]]
+            real_roots = [os.path.realpath(root) for root in self._usable_roots()]
             if not any(self._real_path_under_root(real_path, root) for root in real_roots):
                 return self._error("TM_NOT_AVAILABLE", "현재 조사 폴더 밖으로 연결된 문서입니다.")
             rules = Rules()
@@ -1563,6 +1736,8 @@ class TimemachineService:
             if rejected:
                 return self._error("TM_NOT_AVAILABLE", "지원하지 않는 파일입니다.")
             if not is_folder and not os.path.isfile(path):
+                if self._offline_root_of(path):
+                    return self._error("TM_OFFLINE", "연결이 끊긴 폴더입니다. 연결한 뒤 다시 열어 주세요.")
                 if row:
                     self.store.hide(file_id)
                 return self._error("TM_MISSING", "파일이 존재하지 않습니다. 이동하거나 삭제했는지 확인해 주세요.")
@@ -1646,11 +1821,14 @@ class TimemachineService:
             if Rules().kind(row["name"]) not in KINDS:
                 return self._error("TM_NOT_AVAILABLE", "지원하지 않는 파일입니다.")
             path = row["path"]
+            self._recheck_roots_of(path)
             if not self._path_in_active_root(path, row.get("root")):
                 return self._error("TM_NOT_AVAILABLE", "지원하지 않는 파일입니다.")
             if row["cloud"]:
                 return self._error("TM_NOT_AVAILABLE", "클라우드 전용 파일은 지원하지 않습니다.")
             if not os.path.isfile(path):
+                if self._offline_root_of(path):
+                    return self._error("TM_OFFLINE", "연결이 끊긴 폴더입니다. 연결한 뒤 다시 시도해 주세요.")
                 self.store.hide(fid)
                 return self._error("TM_MISSING", "파일이 없어 목록에서 정리했습니다.")
             paths.append(path)
@@ -1670,13 +1848,14 @@ class TimemachineService:
     def _thumbnail_allowed(self, row):
         """색인에 있고 지금 조사 폴더 안(연결 경로로 밖을 가리키지 않음)의 파일인지 본다."""
         path = row["path"]
+        self._recheck_roots_of(path)
         if (excluded_name(row["name"]) or row["hidden"] or Rules().kind(row["name"]) not in KINDS or
                 not self._path_in_active_root(path, row.get("root"))):
             return False
         if row["cloud"]:
             return True  # 내용을 열지 않고 아이콘으로 끝나므로 실제 경로를 확인할 필요가 없다.
         real = os.path.normcase(os.path.realpath(path)).casefold()
-        for root in self._settings["roots"]:
+        for root in self._usable_roots():
             base = os.path.normcase(os.path.realpath(root)).casefold()
             try:
                 if path_is_within(real, base):
