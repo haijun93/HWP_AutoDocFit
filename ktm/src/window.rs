@@ -6,6 +6,8 @@ pub(crate) mod frame;
 mod probe;
 #[path = "window_capture.rs"]
 mod capture;
+#[path = "window_actions.rs"]
+mod result_actions;
 
 use ktm::{
     backend::{Answer, Backend, Row},
@@ -105,6 +107,12 @@ enum Reply {
 struct Ui {
     state: State,
     rows: Vec<Row>,
+    /// 여러 개 선택(경로 기준). 비어 있으면 `state.selected` 한 개.
+    marks: ktm::actions::Selection,
+    /// 결과 줄을 누른 채인 상태: (놓을 때 할 일, 누른 좌표).
+    gesture: Option<(ktm::actions::Gesture, (i32, i32))>,
+    /// 파일 확인·열기 작업을 시작한 시각.
+    busy: Option<Instant>,
     combined_batches: Vec<(tm_state::ResultKind, Vec<Row>)>,
     unified_session: Option<ktm::backend::unified::Session>,
     unified_cursors: Vec<ktm::backend::unified::Cursor>,
@@ -385,6 +393,8 @@ fn event(h: HWND, e: Event) {
             u.elapsed_secs = None;
             u.coverage = None;
             u.hidden_by_settings = false;
+            u.status_text.clear();
+            result_actions::clear(u);
         }
         let changed = !user_input && s.query != prev_query;
         let within_changed = s.options.within_query != prev_within;
@@ -529,19 +539,12 @@ fn event(h: HWND, e: Event) {
                     }
                     tx.1.notify_one();
                 }
-                Effect::Open { index, folder } => {
-                    let path = with(|u| u.rows.get(index).map(|r| r.path.clone()));
-                    if let Some(p) = path {
-                        match ktm::open::open(&p, folder) {
-                            Ok(()) => event(h, Event::Hide),
-                            Err(message) => event(h, Event::OpenFailed(message)),
-                        }
-                    }
-                }
+                Effect::Open { index, folder } => result_actions::open_row(h, index, folder),
             }
         }
     }
     edit(|u| {
+        result_actions::reconcile(u);
         if let Some(index) = u.state.selected {
             let mut rc: RECT = unsafe { std::mem::zeroed() };
             unsafe {
@@ -627,7 +630,7 @@ fn trim_memory() {
     }
 }
 
-fn copy_text_to_clipboard(value: &str) -> Result<(), String> {
+fn copy_text_to_clipboard(owner: HWND, value: &str) -> Result<(), String> {
     #[cfg(windows)]
     unsafe {
         use windows_sys::Win32::System::{
@@ -635,7 +638,7 @@ fn copy_text_to_clipboard(value: &str) -> Result<(), String> {
             Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock},
         };
         let mut text: Vec<u16> = value.encode_utf16().chain(std::iter::once(0)).collect();
-        if OpenClipboard(null_mut()) == 0 {
+        if OpenClipboard(owner) == 0 {
             return Err("클립보드를 열지 못했습니다".into());
         }
         let handle = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2);
@@ -660,7 +663,7 @@ fn copy_text_to_clipboard(value: &str) -> Result<(), String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = value;
+        let _ = (owner, value);
         Err("클립보드 복사는 Windows에서만 지원합니다".into())
     }
 }
@@ -682,11 +685,13 @@ fn cycle_sort(h: HWND) {
             tm_state::SortMode::Newest | tm_state::SortMode::Oldest => 3,
             _ => 0,
         };
+        let focus = result_actions::focus_key(u);
         if u.settings.unified_search && u.state.tab == Tab::All {
             ktm::backend::unified::sort_within_tiers(&mut u.rows, u.body_sort);
         } else {
             ktm::backend::sort_rows(&mut u.rows, u.body_sort);
         }
+        result_actions::restore_focus(u, focus);
     });
     unsafe { InvalidateRect(h, null(), 0) };
 }
@@ -714,6 +719,7 @@ fn unified_page(h: HWND, forward: bool) {
         u.state.selected = (!u.rows.is_empty()).then_some(0);
         u.unified_page = target;
         u.top = 0;
+        result_actions::clear(u);
         request_snippets(u, ktm::backend::SNIPPET_PREFETCH);
         true
     });
@@ -763,16 +769,26 @@ fn key(h: HWND, key: usize) -> bool {
             VK_PRIOR if ctrl && with(|u| u.unified_session.is_some()) => { unified_page(h, false); }
             VK_ESCAPE => event(h, Event::Hide),
             VK_RETURN => {
-                if ctrl {
+                if result_actions::enter(h, ctrl) {
+                } else if ctrl {
                     event(h, Event::Open { folder: true });
                 } else {
                     event(h, Event::Submit);
                 }
             }
-            VK_DOWN => event(h, Event::MoveSelection(1)),
-            VK_UP => event(h, Event::MoveSelection(-1)),
-            VK_NEXT => event(h, Event::MoveSelection(5)),
-            VK_PRIOR => event(h, Event::MoveSelection(-5)),
+            VK_DOWN | VK_UP | VK_NEXT | VK_PRIOR => {
+                let delta = match key as u16 {
+                    VK_DOWN => 1,
+                    VK_UP => -1,
+                    VK_NEXT => 5,
+                    _ => -5,
+                };
+                if !(GetKeyState(VK_SHIFT as i32) < 0 && result_actions::shift_move(h, delta)) {
+                    edit(|u| u.marks.reset());
+                    event(h, Event::MoveSelection(delta));
+                    InvalidateRect(h, null(), 0);
+                }
+            }
             // 탭 줄이 없어졌으므로 Tab 키는 검색창 포커스를 그대로 둔다.
             VK_TAB => {}
             _ if ctrl && key == b'S' as usize => cycle_sort(h),
@@ -856,6 +872,7 @@ fn key(h: HWND, key: usize) -> bool {
                 let top = with(|u| u.top);
                 let total = with(|u| u.rows.len());
                 if top + n < total {
+                    edit(|u| u.marks.reset());
                     event(h, Event::Select(top + n));
                 }
             }
@@ -2007,13 +2024,23 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         bottom: y + rh,
                     }
                 };
-                let sel = u.state.selected == Some(n);
+                let sel = result_actions::row_selected(u, n);
                 let hovered = u.hover_row == Some(n);
 
                 if sel {
                     fill(row_rc, p.selected);
                 } else if hovered {
                     fill(row_rc, p.hover);
+                }
+                // 여러 개 선택 중에는 현재 줄(미리보기·Shift 기준)을 테두리로 구분한다.
+                if u.marks.is_multi() && u.state.selected == Some(n) {
+                    for edge in [
+                        RECT { bottom: row_rc.top + 1, ..row_rc },
+                        RECT { top: row_rc.bottom - 1, ..row_rc },
+                        RECT { right: row_rc.left + scale(h, 3), ..row_rc },
+                    ] {
+                        fill(edge, p.accent);
+                    }
                 }
 
                 // 왼쪽 번호 (1~9)
@@ -2376,6 +2403,8 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 (u.hotkey_error.clone(), String::new())
             } else if let Some(e) = &u.state.error {
                 (e.clone(), String::new())
+            } else if let Some(selected) = result_actions::selection_status(u) {
+                (selected, String::new())
             } else {
                 match u.state.phase {
                     Phase::Searching => ("검색 중…".into(), String::new()),
@@ -3063,6 +3092,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 if with(|u| u.modal.is_some()) {
                     return 0;
                 }
+                result_actions::mouse_move(h, x, y, w);
                 let mut r: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut r);
                 let head = scale(h, HEAD_H);
@@ -3134,9 +3164,28 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 InvalidateRect(h, null(), 0);
                 0
             }
+            WM_LBUTTONUP => {
+                result_actions::left_up(h);
+                0
+            }
+            WM_CAPTURECHANGED => {
+                edit(|u| u.gesture = None);
+                0
+            }
+            WM_RBUTTONUP => {
+                if with(|u| u.modal.is_none()) {
+                    result_actions::right_up(h, l as i16 as i32, (l >> 16) as i16 as i32);
+                }
+                0
+            }
+            result_actions::DONE_MESSAGE => {
+                result_actions::finished(h);
+                0
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
                 let x = l as i16 as i32;
                 let y = (l >> 16) as i16 as i32;
+                edit(|u| u.gesture = None);
                 let mut rc_w: RECT = std::mem::zeroed();
                 GetClientRect(h, &mut rc_w);
                 if let Some(kind) = with(|u| u.modal) {
@@ -3218,6 +3267,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                             .collect();
                                         u.state.result_count = u.rows.len();
                                         u.state.selected = None;
+                                        result_actions::clear(u);
                                     });
                                     InvalidateRect(h, null(), 0);
                                     return 0;
@@ -3291,6 +3341,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                             .collect();
                                         u.state.result_count = u.rows.len();
                                         u.state.selected = None;
+                                        result_actions::clear(u);
                                     });
                                     InvalidateRect(h, null(), 0);
                                     return 0;
@@ -3722,7 +3773,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                         let message = if rows.is_empty() {
                             "복사할 결과가 없습니다".to_string()
                         } else {
-                            copy_text_to_clipboard(&rows)
+                            copy_text_to_clipboard(h, &rows)
                                 .map(|_| "표시 결과를 클립보드에 복사했습니다".to_string())
                                 .unwrap_or_else(|e| e)
                         };
@@ -3834,73 +3885,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     }
                 } else {
                     // ⑥ 결과 행 클릭 또는 [폴더 열기] 단추 클릭
-                    let top_y = with(|u| list_top_coord(h, u));
-                    let rh = row_height(h);
-                    let folder_w = scale(h, ROW_FOLDER_W);
-                    let preview_h = with(|u| {
-                        fitting_preview_height(client_bottom(h)-top_y-scale(h,STATUS_H),rh,scale(h,PREVIEW_H),
-                            u.state.selected.is_some() && !u.rows.is_empty())
-                    });
-                    if y >= top_y && y < client_bottom(h) - scale(h, STATUS_H) - preview_h {
-                        let slot = with(|u| u.top) + ((y - top_y) / rh) as usize;
-                        let grid = with(|u| u.state.options.grid_view);
-                        let col = if x >= side_w + (rc_w.right - side_w) / 2 {
-                            1
-                        } else {
-                            0
-                        };
-                        let n = with(|u| {
-                            let ids = ktm::layout::settings_visible_indices(
-                                &u.rows,
-                                &u.settings,
-                                u.state.selected_folder.as_deref(),
-                                &u.state.options.within_query,
-                                u.state.options.exclude_filename,
-                                &u.state.options.file_types,
-                                u.state.options.collapsed_filename,
-                                u.state.options.collapsed_body,
-                            );
-                            if grid {
-                                ids.get((slot / 2) * 2 + col).copied()
-                            } else {
-                                ids.get(slot).copied()
-                            }
-                        });
-                        if let Some(n) = n.filter(|i| *i < with(|u| u.rows.len())) {
-                            let screen_slot = slot.saturating_sub(with(|u| u.top));
-                            let row_top = if grid {
-                                top_y + (screen_slot / 2) as i32 * rh
-                            } else {
-                                top_y + ((y - top_y) / rh) * rh
-                            };
-                            let row_right = if grid {
-                                let card_w = (rc_w.right - side_w - scale(h, 24)) / 2;
-                                side_w + scale(h, 8) + col as i32 * (card_w + scale(h, 8)) + card_w
-                            } else {
-                                rc_w.right
-                            };
-                            let btn_rc = calc_folder_button_rect(
-                                row_top,
-                                row_right,
-                                scale(h, 6),
-                                scale(h, 4),
-                                folder_w,
-                                scale(h, 22),
-                            );
-                            let is_folder_click = hit_folder_button(x, y, btn_rc);
-                            if is_folder_click {
-                                event(h, Event::Select(n));
-                                event(h, Event::Open { folder: true });
-                            } else {
-                                event(h, Event::Select(n));
-                                let (open_clicks, double_click) =
-                                    with(|u| (u.settings.open_clicks, msg == WM_LBUTTONDBLCLK));
-                                if ktm::layout::click_opens(open_clicks, double_click, false) {
-                                    event(h, Event::Open { folder: false });
-                                }
-                            }
-                        }
-                    }
+                    result_actions::left_down(h, x, y, w, msg == WM_LBUTTONDBLCLK);
                 }
                 SetFocus(with(|u| if u.within_open { u.within_edit } else { u.edit }));
                 0
@@ -3973,9 +3958,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             phase("search_work_ms", times.done - times.picked);
                             phase("search_deliver_ms", times.done.elapsed());
                             let mut answer = snapshot.answer;
-                            let (settings, folder, selected_path) = with(|u| (
+                            let (settings, folder, selected_key) = with(|u| (
                                 u.settings.clone(), u.state.selected_folder.clone(),
-                                u.state.selected.and_then(|i| u.rows.get(i)).map(|r| ktm::backend::unified::path_key(&r.path)),
+                                result_actions::focus_key(u),
                             ));
                             let allowed = ktm::layout::filter_row_indices(&answer.rows, &settings, folder.as_deref());
                             let all_hidden = !answer.rows.is_empty() && allowed.is_empty();
@@ -3994,11 +3979,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                 u.state.autocompletes = answer.autocompletes;
                                 u.leg_errors = snapshot.errors;
                                 u.state.error = (!u.leg_errors.is_empty()).then(|| u.leg_errors.join(" · "));
-                                if let Some(path) = selected_path {
-                                    if let Some(i) = u.rows.iter().position(|r| ktm::backend::unified::path_key(&r.path) == path) {
-                                        u.state.selected = Some(i);
-                                    }
-                                }
+                                result_actions::restore_focus(u, selected_key);
                                 u.timing.get_or_insert(start);
                                 u.ready_at.get_or_insert_with(Instant::now);
                                 if (snapshot.completed == tm_state::ResultKind::Names && !u.unified_names_painted) || snapshot.final_part {
@@ -4050,8 +4031,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                         let merged = tm_state::combine_results(&batches, |r| if r.path.is_empty() { format!("id:{}", r.doc_id) } else { r.path.replace('/', "\\").to_lowercase() });
                                         let mut combined_rows = merged.into_iter().map(|r| { let mut row = r.row; row.match_kinds = r.kinds; row }).collect::<Vec<_>>();
                                         combined_rows.truncate(80);
+                                        let focus = with(result_actions::focus_key);
                                         event(h, Event::SearchPartFinished { generation: g, kind, count: combined_rows.len(), final_part: false });
-                                        edit(|u| { u.rows = combined_rows; u.terms = terms.clone(); u.state.folder_counts = folder_counts; u.state.autocompletes = autocompletes; u.timing.get_or_insert(start); u.ready_at.get_or_insert_with(Instant::now); });
+                                        edit(|u| { u.rows = combined_rows; u.terms = terms.clone(); u.state.folder_counts = folder_counts; u.state.autocompletes = autocompletes; u.timing.get_or_insert(start); u.ready_at.get_or_insert_with(Instant::now); result_actions::restore_focus(u, focus); });
                                     } else {
                                         event(h, Event::SearchFinished { generation: g, count });
                                         edit(|u| {
@@ -4194,6 +4176,8 @@ pub fn run() -> Result<(), String> {
                 }
             }
         });
+        // 끌어 놓기에 필요하다(UI 스레드 한 번).
+        ktm::shell::init_ole();
         let inst = GetModuleHandleW(null());
         let mut wc: WNDCLASSW = std::mem::zeroed();
         wc.style = CS_DBLCLKS;
@@ -4292,6 +4276,9 @@ pub fn run() -> Result<(), String> {
                     ..State::default()
                 },
                 rows: Vec::new(),
+                marks: Default::default(),
+                gesture: None,
+                busy: None,
                 combined_batches: Vec::new(),
                 unified_session: None,
                 unified_cursors: Vec::new(),
@@ -4737,7 +4724,12 @@ pub fn run() -> Result<(), String> {
             if got <= 0 {
                 break;
             }
-            if msg.message == WM_KEYDOWN && key(h, msg.wParam) {
+            // 속성 창처럼 이 스레드의 다른 창에 가는 키는 가로채지 않는다.
+            let ours = msg.hwnd == h || IsChild(h, msg.hwnd) != 0;
+            if ours && result_actions::menu_key(h, msg.message, msg.wParam as u16) {
+                continue;
+            }
+            if ours && msg.message == WM_KEYDOWN && key(h, msg.wParam) {
                 continue;
             }
             TranslateMessage(&msg);
@@ -4763,5 +4755,15 @@ pub fn run() -> Result<(), String> {
             }
         });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod message_id_tests {
+    #[test]
+    fn private_window_messages_do_not_collide() {
+        let ids = [super::READY, super::WARMED, super::result_actions::DONE_MESSAGE, crate::lifecycle::QUIT, ktm::tray::MESSAGE];
+        let unique: std::collections::HashSet<u32> = ids.into_iter().collect();
+        assert_eq!(unique.len(), ids.len(), "{ids:?}");
     }
 }
