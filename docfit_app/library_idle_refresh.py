@@ -4,6 +4,8 @@ klib는 자료를 넣을 때(item_add·item_update) 본문을 색인하지만, �
 이 작업은 쉬는 시간마다 자료 목록(`item_search` 빈 검색어)을 읽어 원본의 수정 시각·크기가 바뀐 파일만
 `index_file`로 다시 넣는다. 원본 파일은 읽기만 한다(klib가 읽음).
 
+- 온라인 전용(클라우드 자리표시자) 원본은 읽으면 내려받으므로 넘기지 않는다. 기준을 옮기지 않아 내려받은 뒤에 색인한다.
+
 - 처음 한 번은 기준만 잡는다(지금 색인이 넣을 때 만든 최신이라고 보고 다시 색인하지 않음).
 - 한 파일이 여러 자료함에 들어 있으면 건너뛴다: 파이프 `index_file`은 자료함 id 하나만 받아, 다시 넣으면
   다른 자료함 소속이 지워진다(klib에 여러 id를 받는 명령이 생기면 풀 것 — `skipped_multi_box`로 수를 남김).
@@ -16,6 +18,8 @@ import logging
 import os
 import tempfile
 from pathlib import Path
+
+from docfit_core.timemachine.rules import cloud_only
 
 from .library_bridge import LibraryBridgeError
 
@@ -80,11 +84,8 @@ class LibraryItemRefreshJob:
             groups.setdefault(_key(path), []).append(item)
         return groups
 
-    def _signature(self, path):
-        try:
-            info = self._stat(path)
-        except OSError:
-            return None
+    @staticmethod
+    def _signature(info):
         return [int(info.st_mtime_ns if hasattr(info, "st_mtime_ns") else info.st_mtime * 1e9), int(info.st_size)]
 
     # 실행 --------------------------------------------------------------
@@ -95,11 +96,13 @@ class LibraryItemRefreshJob:
         groups = self._items(bridge)
         previous = self._load_state()
         current, changed = {}, []
-        multi_box = 0
+        multi_box = skipped_cloud = 0
         for key, items in groups.items():
-            signature = self._signature(items[0]["source_path"])
-            if signature is None:
+            try:
+                info = self._stat(items[0]["source_path"])
+            except OSError:
                 continue  # 원본이 없거나 닿지 않음(연결 끊긴 드라이브): 기준에서 빼고 다음에 다시 본다
+            signature = self._signature(info)
             boxes = {item.get("box_id") for item in items}
             # 새로 들어온 자료는 klib가 넣을 때 색인했으므로 기준만 잡는다. 기준이 있던 자료만 비교한다.
             if previous is not None and key in previous and previous[key] != signature:
@@ -107,11 +110,16 @@ class LibraryItemRefreshJob:
                     multi_box += 1
                     current[key] = previous.get(key)  # 기준을 옮기지 않아 klib가 고쳐지면 그때 색인
                     continue
+                if cloud_only(getattr(info, "st_file_attributes", 0)):
+                    skipped_cloud += 1
+                    current[key] = previous[key]  # 기준을 옮기지 않아 내려받으면 색인
+                    continue
                 changed.append((key, items[0], signature))
                 continue
             current[key] = signature
         result = {"checked": len(groups), "changed": len(changed), "indexed": 0, "errors": 0,
-                  "skipped_multi_box": multi_box, "baseline": previous is None}
+                  "skipped_multi_box": multi_box, "skipped_cloud": skipped_cloud,
+                  "baseline": previous is None}
         ctx.progress(0, len(changed))
         done = 0
         for key, item, signature in changed:

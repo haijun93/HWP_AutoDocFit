@@ -29,7 +29,7 @@ from docfit_core.timemachine.content_search import CURRENT_HIERARCHY_SCHEMA_VERS
 from docfit_core.timemachine.kfind_results import to_keyword_rows, to_hierarchy_rows
 from docfit_core.timemachine.related import related_documents
 from docfit_core.timemachine.related_query import parse_related_query
-from docfit_core.timemachine.rules import DEFAULT_EXTENSIONS, EXCLUDED_DIRS, IMAGE_EXTENSIONS, KINDS, Rules, SUPPORTED_EXTENSIONS, excluded_name
+from docfit_core.timemachine.rules import DEFAULT_EXTENSIONS, EXCLUDED_DIRS, IMAGE_EXTENSIONS, KINDS, Rules, SUPPORTED_EXTENSIONS, cloud_only_stat, excluded_name
 from docfit_core.timemachine.scan import default_roots, listable, scan_roots
 from docfit_core.timemachine.store import Store
 from . import extra_name_folders, file_name_index, realtime_lock
@@ -336,8 +336,9 @@ class TimemachineService:
                 if not self._lease_hold(cancel_event):
                     return
                 if self.content_index.stale_hierarchy_paths([path]):
-                    self.content_index.relevel_file(path)
-                    if self.content_index.stale_hierarchy_paths([path]):
+                    releveled = self.content_index.relevel_file(path)
+                    # 온라인 전용 파일은 열지 않고 저장된 본문·위계를 보낸다(전송 전체를 실패로 두지 않는다).
+                    if releveled.get("mode") != "cloud" and self.content_index.stale_hierarchy_paths([path]):
                         raise KfindError("kfind_hierarchy_pending")
                 # 원문과 stat은 같은 SQLite 스냅숏. 사용자 문서를 다시 열지 않는다.
                 with self.content_index._lock:
@@ -377,7 +378,10 @@ class TimemachineService:
             if self._closing or self._content_state["running"] or (self._content_thread and self._content_thread.is_alive()):
                 return
             self._content_cancel = threading.Event()
+            # 검색 서비스 전송은 파일을 훑지 않으므로 앞선 색인의 '온라인 전용' 수를 그대로 보인다.
+            skipped_cloud = self._content_state.get("skipped_cloud", 0)
             self._content_state = self._new_content_state(running=True, phase="kfind_seeding", trigger="auto")
+            self._content_state["skipped_cloud"] = skipped_cloud
             def run():
                 self._leases.current = self._write_lease()
                 try:
@@ -573,11 +577,12 @@ class TimemachineService:
     @staticmethod
     def _new_content_state(*, running, phase, trigger):
         """작업 상태 한 벌. trigger: manual(사용자 시작) | auto(곧바로 자동) | idle(쉬는 시간 자동) | None.
-        total은 처리할 문서 수가 정해지면(목록을 다 훑은 뒤) 채운다. yielded는 쉬는 시간 모드에서 사용자에게 양보 중."""
+        total은 처리할 문서 수가 정해지면(목록을 다 훑은 뒤) 채운다. yielded는 쉬는 시간 모드에서 사용자에게 양보 중.
+        skipped_cloud는 색인해야 하지만 온라인 전용이라 읽지 않은 문서 수(내려받으면 다음 색인에서 처리)."""
         return {"running": running, "seen": 0, "indexed": 0, "errors": 0, "cancelled": False,
                 "started_at": time.time() if running else None, "finished_at": None,
                 "phase": phase, "failure_reason": None, "trigger": trigger, "total": None,
-                "processed": 0, "yielded": False}
+                "processed": 0, "yielded": False, "skipped_cloud": 0}
 
     def _finish_content_index(self, cancel_event):
         with self._content_lock:
@@ -608,6 +613,19 @@ class TimemachineService:
                 cancel_event.set()
                 return False
             return self._lease_hold(cancel_event)
+
+        skipped_cloud = set()
+
+        def skip_cloud(path):
+            """온라인 전용이면 True: 읽으면 내려받으므로 열지 않는다. 앞선 색인은 그대로 둔다."""
+            info = cloud_only_stat(path)
+            if info is None:
+                return False
+            if not self.content_index.is_current(path, info):
+                skipped_cloud.add(path)
+                with self._content_lock:
+                    self._content_state.update(skipped_cloud=len(skipped_cloud))
+            return True
 
         def advance():
             nonlocal processed
@@ -650,6 +668,8 @@ class TimemachineService:
                         if rules.skip_file(name):
                             stale_paths.append(path)
                             continue
+                        if skip_cloud(path):
+                            continue
                         if use_rust and self._settings.get("rust_content_index", True) and ext in {"txt", "md", "hwpx", "docx", "hwp"}:
                             rust_paths.append(path)
                         else:
@@ -659,6 +679,8 @@ class TimemachineService:
                 if cancel_event.is_set():
                     break
             relevel_paths = []
+            # 목록을 훑는 동안 '공간 확보'된 파일이 있을 수 있어 읽기 직전에 다시 본다.
+            rust_paths = [path for path in rust_paths if not skip_cloud(path)]
             if not cancel_event.is_set() and rust_paths:
                 fallback, seen, indexed, errors = self._run_klib_index(rust_paths, cancel_event, seen, indexed, errors)
                 python_paths.extend(fallback)
@@ -676,7 +698,10 @@ class TimemachineService:
                 for path in relevel_paths:
                     if not proceed(): break
                     result = self.content_index.relevel_file(path)
-                    self._kfind_sync(path, result)
+                    if result.get("mode") == "cloud":
+                        skip_cloud(path)
+                    else:
+                        self._kfind_sync(path, result)
                     errors += bool(result["error"])
                     with self._content_lock:
                         self._content_state.update(errors=errors)
@@ -688,6 +713,12 @@ class TimemachineService:
                         if not proceed(): break
                         batch_paths.append(path)
                     if not batch_paths: break
+                    # 쉬는 시간을 기다리는 사이에 온라인 전용이 됐을 수 있다.
+                    readable = [path for path in batch_paths if not skip_cloud(path)]
+                    for _ in range(len(batch_paths) - len(readable)):
+                        advance()
+                    batch_paths = readable
+                    if not batch_paths: continue
                     results = self.search_backend.index_files(batch_paths, batch_size=batch_size)
                     for path, result in zip(batch_paths, results):
                         self._kfind_sync(path, result)

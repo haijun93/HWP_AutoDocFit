@@ -1772,6 +1772,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
             icon: const Icon(Icons.play_arrow, size: 16),
             label: const Text('\uBCF8\uBB38 \uC0C9\uC778'),
           ),
+        if (((_contentProgress['skipped_cloud'] as num?) ?? 0) > 0)
+          Tooltip(
+            message: '클라우드에만 있는 파일은 읽으면 내려받게 되어 본문을 색인하지 않았어요. 내려받은 파일은 다음 색인 때 넣어요.',
+            child: Text('온라인 전용 ${_contentProgress['skipped_cloud']}개는 내려받지 않았어요',
+                key: const ValueKey('tm-content-skipped-cloud'), style: const TextStyle(fontSize: 12)),
+          ),
         if (!_contentIndexRunning)
           TextButton.icon(
             key: const ValueKey('tm-reset-index'),
