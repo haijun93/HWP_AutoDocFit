@@ -1,7 +1,7 @@
 """문서 전체 자간 초기화를 HWPX XML에서 한다(알파 1-a, 2026-10-11 설계 `docs/알파_신기능설계_2026-10-11.md`).
 
 한/글 방식(문단마다 본문 범위를 선택해 자간 0)과 같은 결과를 XML로 낸다.
-- 대상: 본문과 표·글상자 안의 모든 문단. 문단마다 보호 구간(항목기호·라벨 등, protect_of(글)이 돌려주는 글자 수)
+- 대상: 본문과 표·글상자 안의 모든 문단. '표 제외'(skip_table_cells)면 표 칸 문단은 뺀다. 문단마다 보호 구간(항목기호·라벨 등, protect_of(글)이 돌려주는 글자 수)
   뒤의 글자만 자간을 0으로 한다. 보호 구간 글자는 그대로 둔다.
 - 방법: 자간이 0이 아닌 run에, 같은 글자 모양에서 자간만 0으로 바꾼 새 글자 모양을 만들어 붙인다.
   보호 구간에 걸친 run은 글만 든 run(hp:t 하나, 안에 자식 요소 없음)이면 둘로 나누고, 그렇지 않으면 건드리지 않는다.
@@ -68,8 +68,20 @@ class _Chars:
         return new_id
 
 
-def reset_spacing(header_root, sections, protect_of) -> dict:
+def _cell_paragraphs(root) -> set:
+    """표 칸 문단의 id. 문단을 바로 담은 목록(subList)이 표 칸(tc)의 것만이다.
+
+    중첩 표의 칸, 글상자·머리말·각주 안에 든 표의 칸은 포함한다. 칸 안에 놓인 글상자·각주의 문단과 표 캡션은
+    칸 목록이 아니므로 빠진다(한/글 방식의 현재_표셀인가와 같은 경계).
+    """
+    return {id(p) for tc in root.iter() if _tag(tc) == "tc"
+            for sub in tc if _tag(sub) == "subList"
+            for p in sub if _tag(p) == "p"}
+
+
+def reset_spacing(header_root, sections, protect_of, skip_table_cells=False) -> dict:
     """모든 구역의 문단(표·글상자 안 포함) 본문 자간을 0으로. protect_of(문단 글) → 보호할 앞 글자 수(없으면 0).
+    skip_table_cells면 표 칸 문단(_cell_paragraphs)은 글자 모양·줄 배치를 건드리지 않는다.
 
     통계 {"paragraphs": 바꾼 문단 수, "runs": 바꾼 run 수, "split": 나눈 run 수, "skipped": 걸쳐서 건너뛴 run 수}."""
     chars = _Chars(header_root)
@@ -80,6 +92,8 @@ def reset_spacing(header_root, sections, protect_of) -> dict:
         kept = {id(p) for t in root.iter() if _tag(t) == "tbl"
                 and is_protected_table(t)
                 for p in t.iter() if _tag(p) == "p"}
+        if skip_table_cells:
+            kept |= _cell_paragraphs(root)
         for p in [x for x in root.iter() if _tag(x) == "p" and id(x) not in kept]:
             runs = [r for r in p if _tag(r) == "run"]
             if not any(chars.spacing_nonzero(r.get("charPrIDRef")) for r in runs):

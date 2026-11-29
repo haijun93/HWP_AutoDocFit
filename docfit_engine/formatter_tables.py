@@ -813,6 +813,7 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
         return bind_function(표_테두리_전체_적용, _docfit_namespace)
     if _docfit_symbol == '컨트롤_내부_문장부호_처리':
         def 컨트롤_내부_문장부호_처리():
+            from docfit_core import progress_log
             if 재검사_본문뿐인가():
                 return not 중단_요청됨()
             한칸표영역 = 한칸표_영역_목록()
@@ -835,6 +836,7 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
                     if 중단_요청됨():
                         return False
                     시작위치 = hwp.GetPos()
+                    progress_log.tick(시작위치)
                     # 이 순회는 다음 영역까지 이어질 수 있어 줄마다 쪽 범위·표 제외 설정을 확인한다.
                     if 컨트롤_줄병합_대상인가():
                         문장부호_줄병합_시도()

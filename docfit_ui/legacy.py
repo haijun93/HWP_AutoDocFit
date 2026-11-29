@@ -5528,7 +5528,9 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                         elif event == "format_copy_error":
                             self._서식_복사완료(error=item[1])
                         elif event == "log":
-                            self.stage_board.signal()
+                            from docfit_core.progress_log import is_processing_signal
+                            if is_processing_signal(item[1]):   # 생존 기록은 '처리 신호'가 아니다.
+                                self.stage_board.signal()
                             모인_로그.append(str(item[1]))
                             continue
                         if 모인_로그:
