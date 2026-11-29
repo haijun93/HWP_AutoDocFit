@@ -197,9 +197,18 @@ impl Settings {
         }
     }
 
+    /// 테마만 바꿔 저장한다. 파일을 온전히 읽지 못하면 쓰지 않는다
+    /// (기본값에 테마만 넣어 덮으면 나머지 값을 잃는다).
+    pub fn save_theme(path: &Path, theme: &str) -> Result<(), String> {
+        let mut settings = Self::load(path)?;
+        settings.ui_theme = theme.into();
+        settings.save(path)
+    }
+
     /// 테마 값은 `ui_theme` 하나다. 그 키가 아예 없는 옛 파일만 `theme`의 "light"를 옮긴다
     /// ("dark"는 옛 기본값이라 사용자가 고른 것인지 알 수 없어 옮기지 않는다).
     fn parse(bytes: &[u8]) -> serde_json::Result<Self> {
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
         let value: serde_json::Value = serde_json::from_slice(bytes)?;
         let before_ui_theme = value.get("ui_theme").is_none();
         let mut settings: Self = serde_json::from_value(value)?;
@@ -209,13 +218,67 @@ impl Settings {
         Ok(settings)
     }
 
+    /// 원자적으로 저장한다. 파일이 있는데 열지 못하면 쓰지 않고, 해석하지 못하는 파일은
+    /// 원본 사본(`.broken-*`)을 남긴 뒤에만 바꾼다.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        std::fs::write(path, bytes).map_err(|e| format!("설정 저장 오류: {e}"))
+        match std::fs::read(path) {
+            Ok(old) => {
+                if Self::parse(&old).is_err() {
+                    keep_copy(path, &old).map_err(|e| format!("설정 사본 저장 오류: {e}"))?;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("설정 읽기 오류: {e}")),
+        }
+        let temp = suffixed(path, &format!(".{}.tmp", std::process::id()));
+        let written = write_synced(std::fs::File::create(&temp), &bytes)
+            .and_then(|_| std::fs::rename(&temp, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written.map_err(|e| format!("설정 저장 오류: {e}"))
     }
+}
+
+fn suffixed(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    name.into()
+}
+
+fn write_synced(file: std::io::Result<std::fs::File>, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut file = file?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// 원본 내용을 겹치지 않는 이름의 사본으로 남긴다.
+fn keep_copy(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for n in 0..1000 {
+        let copy = suffixed(path, &format!(".broken-{stamp}-{n}"));
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&copy);
+        if matches!(&file, Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists) {
+            continue;
+        }
+        let created = file.is_ok();
+        let written = write_synced(file, bytes);
+        if written.is_err() && created {
+            let _ = std::fs::remove_file(&copy);
+        }
+        return written;
+    }
+    Err(std::io::Error::other("설정 사본 이름을 만들지 못했습니다"))
 }
 
 pub fn load(path: &Path) -> Result<Settings, String> {
@@ -302,6 +365,75 @@ mod tests {
         std::fs::write(&path, b"{").unwrap();
         assert!(Settings::load(&path).is_err());
         std::fs::remove_file(path).unwrap();
+    }
+    fn fresh_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("setfix3-ktm-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn copies(dir: &Path) -> Vec<Vec<u8>> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("settings.json.broken-"))
+            .map(|e| std::fs::read(e.path()).unwrap())
+            .collect()
+    }
+    const USER_FILE: &str = r#"{"hotkey":"Alt+F3","recent_queries":["합성 검색어"],"ui_theme":"dark"}"#;
+    #[cfg(windows)]
+    #[test]
+    fn theme_switch_does_not_overwrite_an_unreadable_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = fresh_dir("locked");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, USER_FILE).unwrap();
+        // 다른 프로그램이 읽기만 막고 있는 상태(쓰기는 가능).
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(2).open(&path).unwrap();
+        assert!(Settings::save_theme(&path, "light").is_err());
+        assert!(Settings::default().save(&path).is_err());
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), USER_FILE);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn theme_switch_does_not_overwrite_a_damaged_file() {
+        let dir = fresh_dir("damaged");
+        let path = dir.join("settings.json");
+        let damaged = r#"{"hotkey":"Alt+F3","recent_queries":["합성 검색어"]"#;
+        std::fs::write(&path, damaged).unwrap();
+        assert!(Settings::save_theme(&path, "light").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn saving_over_a_damaged_file_keeps_a_copy() {
+        let dir = fresh_dir("copy");
+        let path = dir.join("settings.json");
+        // 값 하나의 형이 틀려 전체를 읽지 못하는 파일.
+        let damaged = br#"{"hotkey":"Alt+F3","max_results":"many"}"#;
+        std::fs::write(&path, damaged).unwrap();
+        Settings::default().save(&path).unwrap();
+        assert_eq!(copies(&dir), vec![damaged.to_vec()]);
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        Settings::default().save(&path).unwrap();
+        assert_eq!(copies(&dir).len(), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "임시 파일이 남지 않는다");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn theme_switch_keeps_other_values_with_bom_and_missing_file() {
+        let dir = fresh_dir("normal");
+        let path = dir.join("settings.json");
+        Settings::save_theme(&path, "light").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().ui_theme, "light");
+        std::fs::write(&path, format!("\u{feff}{USER_FILE}")).unwrap();
+        Settings::save_theme(&path, "light").unwrap();
+        let saved = Settings::load(&path).unwrap();
+        assert_eq!((saved.hotkey.as_str(), saved.ui_theme.as_str()), ("Alt+F3", "light"));
+        assert_eq!(saved.recent_queries, vec!["합성 검색어".to_string()]);
+        assert!(copies(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
     fn recent_queries_max_30_and_duplicate_to_front() {

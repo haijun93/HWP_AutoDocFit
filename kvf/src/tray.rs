@@ -12,7 +12,9 @@ impl Tray {
  pub fn new()->Self{Self{ok:false,error:String::new(),settings:Default::default(),failed:None,shown:false}}
  fn data(&self,hwnd:HWND)->NOTIFYICONDATAW{let mut n:NOTIFYICONDATAW=unsafe{std::mem::zeroed()};n.cbSize=std::mem::size_of_val(&n) as u32;n.hWnd=hwnd;n.uID=1;n}
  pub unsafe fn reload(&mut self,hwnd:HWND){unsafe{
-  UnregisterHotKey(hwnd,1);self.settings=settings::Settings::load(&crate::paths::data_dir().join("settings.json"));
+  UnregisterHotKey(hwnd,1);
+  // 파일을 열지 못하면 앞서 읽은 값을 둔다(처음이면 기본값). 기본값은 파일에 다시 쓰지 않는다.
+  match settings::Settings::try_load(&crate::paths::data_dir().join("settings.json")){Ok(s)=>self.settings=s,Err(_)=>crate::window::mark_unread()}
   let agent=std::env::var_os("KAGENT_TEST_ROOT").map(std::path::PathBuf::from).unwrap_or_else(||std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap()).join("HwpAutoDocFit/kagent"));
   let h=&self.settings.hotkey;let parsed=hotkey::parse_hotkey(h);let same=settings::same_hotkey(h,&settings::agent_hotkey(&agent.join("settings.json")));
   self.ok=!h.is_empty()&&!same&&parsed.is_some_and(|(m,k)|RegisterHotKey(hwnd,1,m,k)!=0);
