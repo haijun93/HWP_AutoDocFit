@@ -21,6 +21,34 @@ fn pct(sorted: &[f64], p: f64) -> f64 {
     sorted[((sorted.len() - 1) as f64 * p).round() as usize]
 }
 
+/// (작업 집합, 전용) 바이트. Windows 밖에서는 모름.
+#[cfg(windows)]
+fn process_bytes() -> Option<(usize, usize)> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of_val(&c) as u32;
+    let out = &mut c as *mut PROCESS_MEMORY_COUNTERS_EX as *mut PROCESS_MEMORY_COUNTERS;
+    let ok = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), out, size) };
+    (ok != 0).then_some((c.WorkingSetSize, c.PrivateUsage))
+}
+
+#[cfg(not(windows))]
+fn process_bytes() -> Option<(usize, usize)> {
+    None
+}
+
+fn state(label: &str, names: &kfind_names::Names) {
+    let (ws, private) = process_bytes().unwrap_or((0, 0));
+    println!(
+        "state={label} entries={} heap_bytes={} working_set={ws} private={private}",
+        names.len(),
+        names.heap_bytes()
+    );
+}
+
 fn main() {
     let target = std::env::args()
         .nth(1)
@@ -54,7 +82,7 @@ fn main() {
     }
     eprintln!("building {target} entries...");
     let t = Instant::now();
-    let names = b.finish();
+    let mut names = b.finish();
     let build_ms = t.elapsed().as_secs_f64() * 1000.0;
     let heap = names.heap_breakdown();
     println!(
@@ -123,4 +151,17 @@ fn main() {
         pct(&ms, 0.95),
         result_checksum
     );
+
+    // 서비스처럼 만든 뒤 변경(새 파일)이 들어온 상태. 처음 1건과 3만 건에서 잰다.
+    state("built", &names);
+    let first = 6 + target as u64;
+    let t = Instant::now();
+    names.upsert(0, first, 6, "새 파일 0.txt", 0);
+    let first_ms = t.elapsed().as_secs_f64() * 1000.0;
+    state("after_1_change", &names);
+    for i in 1..30_000u64 {
+        names.upsert(0, first + i, 6 + i % folder_count as u64, &format!("새 파일 {i}.txt"), 0);
+    }
+    state("after_30000_changes", &names);
+    println!("first_change_ms={first_ms:.1}");
 }
