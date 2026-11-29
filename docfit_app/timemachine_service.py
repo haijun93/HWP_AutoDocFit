@@ -30,6 +30,7 @@ from docfit_core.timemachine.related_query import parse_related_query
 from docfit_core.timemachine.rules import DEFAULT_EXTENSIONS, EXCLUDED_DIRS, IMAGE_EXTENSIONS, KINDS, Rules, SUPPORTED_EXTENSIONS, excluded_name
 from docfit_core.timemachine.scan import default_roots, scan_roots
 from docfit_core.timemachine.store import Store
+from . import file_name_index
 from .idle_gate import DEFAULT_IDLE_SECONDS, clamp_idle_seconds
 from .kagent_client import KAgentClient, data_dir
 from .kfind_client import KfindClient, KfindError
@@ -1177,6 +1178,30 @@ class TimemachineService:
             row["file_name"] = row["name"]
         return {"ok": True, "mode": "query", "items": rows, **self._engine_status()}
 
+    def _file_search(self, payload):
+        """이름 찾기: 본문 색인 목록에 kfind 파일명 색인(아직 본문 색인 전인 새 파일)을 보탠다."""
+        query, limit = payload.get("query"), payload.get("limit", 500)
+        start, end, kinds = payload.get("start"), payload.get("end"), payload.get("kinds")
+        if type(limit) is not int or limit < 1:
+            raise ValueError("결과 개수를 확인해 주세요.")
+        if kinds is not None and (not isinstance(kinds, list) or any(k not in KINDS for k in kinds)):
+            raise ValueError("종류 필터를 확인해 주세요.")
+        roots = self._settings["roots"]
+        items = self.content_index.search_files(query, roots=roots, limit=limit, start=start, end=end,
+                                                kinds=kinds)
+        names_query = getattr(self.kfind, "names_query", None)
+        if names_query is None or self._search_engine() == "legacy":
+            return items, "skipped"
+
+        def ask(text, timeout):
+            return names_query(text, request_id=next(self._kfind_ids), limit=file_name_index.CANDIDATES,
+                               timeout=timeout)
+
+        extra, state = file_name_index.search(
+            ask, query, roots=roots, extensions=self._settings["extensions"], kinds=kinds,
+            start=start, end=end, seen_paths=[item["path"] for item in items])
+        return file_name_index.merge(items, extra, limit), state
+
     def _unified(self, action, payload):
         """통합 보기(파일명 > 위계 > 본문). 기존 3탭의 검색·설정에는 영향을 주지 않는다."""
         if action == "unified_view_set":
@@ -1343,14 +1368,13 @@ class TimemachineService:
             Path(target).write_text("\n".join(lines), encoding="utf-8")
             return {"ok": True, "path": os.path.abspath(target), "count": len(rows)}
         if action == "file_search":
-            query = payload.get("query")
-            items = self.content_index.search_files(query, roots=self._settings["roots"], limit=payload.get("limit", 500), start=payload.get("start"), end=payload.get("end"))
+            items, names_index = self._file_search(payload)
             # 이름 검색 결과에는 타임라인 항목 번호가 없다. 화면은 경로로 열고, 폴더·형식 칸은 여기서 채운다.
             rules = Rules()
             items = [{**item, "folder": os.path.dirname(item["path"]),
                       "kind": "folder" if item.get("is_dir") else rules.kind(item["name"]) or ""} if item.get("path") else item
                      for item in items]
-            return {"ok": True, "items": items}
+            return {"ok": True, "items": items, "names_index": names_index}
         if action == "related_search":
             path = payload.get("path")
             query = payload.get("query")
