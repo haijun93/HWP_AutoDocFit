@@ -325,9 +325,11 @@ unsafe fn toggle_theme(h: HWND) {
         u.settings_path.clone()
     });
     // 디스크의 다른 값(최근 검색어 등)은 그대로 두고 테마만 바꿔 저장한다.
-    let mut loaded = Settings::load(&path).unwrap_or_default();
-    loaded.ui_theme = next.into();
-    let _ = loaded.save(&path);
+    // 읽지 못하면 파일은 두고 화면 색만 바꾼다.
+    if let Err(error) = Settings::save_theme(&path, next) {
+        edit(|u| u.status_text = format!("테마를 저장하지 않았습니다 · {error}"));
+        unsafe { InvalidateRect(h, null(), 0) };
+    }
     unsafe { apply_current_theme(h) };
 }
 

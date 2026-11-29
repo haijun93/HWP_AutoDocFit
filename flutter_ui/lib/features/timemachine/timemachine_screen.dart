@@ -635,14 +635,36 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     await _readContentStatus();
   }
   /// 색인 초기화: 저장된 본문 색인·검색 서비스 색인을 지우고 처음부터 다시 만든다(원본 파일은 그대로).
+  /// 연결이 끊긴 폴더의 본문 색인도 지워지므로, 창을 띄우기 직전의 상태를 알린다.
   Future<void> _resetContentIndex() async {
+    var offline = _offlineRoots;
+    try {
+      final status = await _api.command('status');
+      if (status['ok'] == true) offline = (status['offline_roots'] as List?) ?? const [];
+    } catch (_) {
+      // 확인하지 못하면 마지막으로 안 목록을 알린다.
+    }
+    if (!mounted) return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         key: const ValueKey('tm-reset-index-dialog'),
         title: const Text('색인을 초기화할까요?'),
-        content: const Text('저장된 색인을 지우고 처음부터 다시 만듭니다. 원본 파일은 건드리지 않아요. '
-            '문서가 많으면 시간이 걸리고, 그동안 검색 결과가 일부만 나올 수 있어요.'),
+        content: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('저장된 색인을 지우고 처음부터 다시 만듭니다. 원본 파일은 건드리지 않아요. '
+                '문서가 많으면 시간이 걸리고, 그동안 검색 결과가 일부만 나올 수 있어요.'),
+            if (offline.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(
+                    '연결이 끊긴 조사 폴더의 본문 색인도 지워지고, 다시 연결할 때까지 만들 수 없어요.\n'
+                    '${offline.map((root) => '• $root').join('\n')}',
+                    key: const ValueKey('tm-reset-index-offline'),
+                    style: TextStyle(color: TimemachineColors.of(dialogContext).error)),
+              ),
+          ]),
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.of(dialogContext).pop(false), child: const Text('취소')),
           FilledButton(
