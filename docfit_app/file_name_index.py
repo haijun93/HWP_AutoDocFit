@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import stat
 import threading
 import time
@@ -35,8 +36,24 @@ def _plain(text):
     """kfind 질의 문법(``-``·``ext:``·``path:``·``;``·따옴표)으로 읽히지 않게 ASCII 기호를 뺀다.
 
     kfind 도 비교할 때 기호를 빼므로 결과가 줄지 않는다. 실제 이름 일치는 받은 뒤에 다시 본다.
+    글자·숫자가 하나도 없으면 빈 문자열이다: kfind 는 그런 낱말을 글자 그대로 찾으므로 일부만 빼면 안 된다.
     """
-    return "".join(c for c in text if c.isalnum() or not c.isascii())
+    kept = "".join(c for c in text if c.isalnum() or not c.isascii())
+    return kept if any(c.isalnum() for c in kept) else ""
+
+
+def _term(word):
+    """검색 낱말 하나를 kfind 질의 낱말로(SYMQUERY1). 보낼 것이 없으면 빈 문자열.
+
+    기호만 있는 낱말은 따옴표로 감싸 그대로 보낸다(``;``가 묶음으로 갈리지 않는다). 이름에 올 수 없는
+    ``"``·``\\``·``/`` 에서는 잘라 가장 긴 조각을, 제외 연산자로 읽히는 앞의 ``-``·``!`` 는 떼고 보낸다.
+    """
+    plain = _plain(word)
+    if plain:
+        return plain
+    piece = max(re.split(r'["\\/]', word), key=len)
+    piece = piece.lstrip("-!") or piece[:1]
+    return f'"{piece}"' if piece else ""
 
 
 def _outer_roots(roots):
@@ -49,7 +66,7 @@ def _outer_roots(roots):
 
 
 def _queries(words, root, extensions, folders):
-    terms = " ".join(filter(None, map(_plain, words)))
+    terms = " ".join(filter(None, map(_term, words)))
     scope = "\\".join(filter(None, map(_plain, root.replace("/", "\\").split("\\"))))
     if scope:
         terms += f" path:{scope}"
@@ -155,7 +172,7 @@ def search(ask, query, *, roots, extensions, kinds=None, start=None, end=None, s
     """
     words = [w.casefold() for w in unicodedata.normalize("NFC", str(query or "")).split()]
     # 조사 폴더가 없으면 드라이브 전체로 넓히지 않는다.
-    if not roots or not any(map(_plain, words)):
+    if not roots or not any(map(_term, words)):
         return [], "skipped"
     if not _SLOTS.acquire(blocking=False):
         return [], "unavailable"

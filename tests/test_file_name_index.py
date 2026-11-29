@@ -197,6 +197,63 @@ class FileSearchNamesIndexTest(unittest.TestCase):
             terms = request["text"].split(" path:")[0]
             self.assertEqual(terms, "계획ext")
 
+    def asked_terms(self, query):
+        """파일명 색인에 보낸 낱말 부분(path: 앞)."""
+        self.names.requests.clear()
+        self.search(query)
+        terms = {request["text"].split(" path:")[0] for request in self.names.requests}
+        self.assertLessEqual(len(terms), 1, terms)
+        return terms.pop() if terms else None
+
+    def test_symbol_only_words_are_sent_quoted_and_found_before_content_indexing(self):
+        bracket = self.make("(1) 계획.txt")
+        under = self.make("예산_집행.txt")
+        star = self.make("★ 보고.txt")
+        for query, path in (("(", bracket), ("_", under), ("★", star)):
+            with self.subTest(query=query):
+                result = self.search(query)
+                self.assertEqual(result["names_index"], "ok", result)
+                self.assertEqual([i["name"] for i in result["items"]], [path.name])
+        self.assertEqual(self.names_of("계획 ("), [bracket.name])
+        self.assertEqual(self.names_of("보고 ("), [])
+
+    def test_symbol_words_keep_their_characters_without_becoming_operators(self):
+        for query, terms in (
+                ("(", '"("'),
+                ("_", '"_"'),
+                (";", '";"'),
+                ("-", '"-"'),
+                ("!", '"!"'),
+                ("--", '"-"'),          # 앞의 -·! 는 제외 연산자로 읽히므로 뗀다(결과가 줄지 않는다).
+                ("!(", '"("'),
+                ("-_-", '"_-"'),
+                ("(\\)", '"("'),        # 이름에 올 수 없는 글자(경로 구분자·따옴표)는 빼고 한 조각만
+                ('"(', '"("'),
+                ("계획 _", '계획 "_"'),
+                ("계획 -초안", "계획 초안"),
+                # 글자·숫자가 없으면 일부 기호를 빼고 보내지 않는다(색인이 글자 그대로 찾는다).
+                ("★_★", '"★_★"'),
+                ("예산★_", "예산★"),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.asked_terms(query), terms)
+
+    def test_words_that_cannot_be_in_a_name_are_not_asked(self):
+        for query in ('"', "\\", "/", '""'):
+            with self.subTest(query=query):
+                self.assertIsNone(self.asked_terms(query))
+
+    def test_symbol_only_root_folders_do_not_become_literal_path_conditions(self):
+        root = Path(self.temp.name) / "★_★" / "___" / "자료★"
+        root.mkdir(parents=True)
+        self.assertTrue(self.service.command(
+            "settings_set", {"roots": [str(root)], "time_mode": "max", "enabled": False})["ok"])
+        path = self.make("계획.txt", base=root)
+        self.assertEqual(self.names_of(), [path.name])
+        scope = self.names.requests[0]["text"].split(" path:")[1]
+        for part in scope.removesuffix(" folder:").split(" file:")[0].split("\\"):
+            self.assertTrue(any(c.isalnum() for c in part), scope)
+
     def test_missing_service_returns_indexed_rows_not_zero(self):
         indexed = self.make("계획 색인.txt", listed=False)
         self.index(indexed)
@@ -330,6 +387,23 @@ class RealKfindFileSearchTest(unittest.TestCase):
                 self.assertEqual({i["path"] for i in result["items"][1:]}, {str(p) for p in made})
                 narrowed = service.command("file_search", {"query": "예산_집행 (최종)", "kinds": ["hwp"]})
                 self.assertEqual([i["name"] for i in narrowed["items"]], [made[0].name])
+
+                def found(text):
+                    answer = ask({"command": "names_query", "id": 1, "limit": 100,
+                                  "text": f'{text} path:{indexed_root.name.replace(" ", "")[:2]}'})
+                    return sorted(i["name"] for i in answer["items"])
+
+                def listed(query):
+                    answer = service.command("file_search", {"query": query})
+                    self.assertEqual(answer["names_index"], "ok", answer)
+                    return [i["name"] for i in answer["items"]]
+
+                # 실제 kfind: 기호만 입력해도 그 글자가 든 이름만(전 항목이 아니다).
+                for query in ("(", "_", "( )", "_ 계획"):
+                    self.assertEqual(listed(query), [made[0].name], query)
+                self.assertEqual(listed("★"), [])
+                self.assertEqual(found("_"), [made[0].name])
+                self.assertEqual(found('"("'), [made[0].name])
             finally:
                 service.close()
                 server.kill()
