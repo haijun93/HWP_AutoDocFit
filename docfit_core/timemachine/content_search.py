@@ -7,7 +7,7 @@ import sqlite3
 import threading
 import time
 from contextlib import contextmanager
-from .rules import excluded_name
+from .rules import EXT_KIND, excluded_name
 import re
 from dataclasses import dataclass, replace
 from datetime import date
@@ -2337,11 +2337,12 @@ class ContentSearchIndex:
     FOLDER_RESULT_LIMIT = 50
 
     def search_files(self, query, *, roots=None, limit=500, start=None, end=None, related_groups=False,
-                    include_folders=True):
+                    include_folders=True, kinds=None):
         """Immediate in-memory filename cache populated from indexed metadata.
 
         include_folders: 이름에 검색어가 든 폴더(색인된 문서가 들어 있는 폴더, 조사 폴더 안)도 결과 맨 앞에 최대
         FOLDER_RESULT_LIMIT개 넣는다(`is_dir`=True, 수정 시각은 안에 든 문서 중 가장 최근 것).
+        kinds: 종류(rules.KINDS 이름)를 고르면 그 종류의 파일만 돌려준다(폴더 없음).
         """
         if related_groups:
             from .related_search import search_related
@@ -2377,7 +2378,7 @@ class ContentSearchIndex:
                     })
                 folders_all = self._folder_entries(entries)
                 self._file_search_cache = (stamp, entries, folders_all)
-            folders = folders_all if include_folders else []
+            folders = folders_all if include_folders and not kinds else []
             out = []
             folder_hits = []
             for folder in folders:
@@ -2398,6 +2399,8 @@ class ContentSearchIndex:
                         break
             out.extend(folder_hits)
             for entry in entries:
+                if kinds and EXT_KIND.get(os.path.splitext(entry["name"])[1].lower()) not in kinds:
+                    continue
                 if start is not None and (entry["mtime"] is None or entry["mtime"] < start):
                     continue
                 if end is not None and (entry["mtime"] is None or entry["mtime"] >= end):
