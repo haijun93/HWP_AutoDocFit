@@ -1,7 +1,8 @@
 //! Validate an indexed path before handing it to the desktop shell.
 use std::path::{Path, PathBuf};
 
-pub fn validate_path(path: &str) -> Result<(), String> {
+/// 로컬 드라이브의 절대 경로인지(파일 복사·끌기·속성처럼 실행하지 않는 동작).
+pub fn validate_local(path: &str) -> Result<(), String> {
     if path.contains('\0') {
         return Err("로컬 드라이브의 절대 경로만 열 수 있습니다".into());
     }
@@ -21,6 +22,12 @@ pub fn validate_path(path: &str) -> Result<(), String> {
     {
         return Err("로컬 드라이브의 절대 경로만 열 수 있습니다".into());
     }
+    Ok(())
+}
+
+/// 열기용: 로컬 경로이면서 실행 파일·바로가기가 아니어야 한다.
+pub fn validate_path(path: &str) -> Result<(), String> {
+    validate_local(path)?;
     let extension = path
         .rsplit(['\\', '/'])
         .next()
@@ -140,6 +147,13 @@ mod tests {
     fn blocks_execution_and_shortcuts_case_insensitively() {
         for extension in ["EXE", "cmd", "Ps1", "lnk", "url", "hta", "reg", "msi"] {
             assert!(validate_path(&format!("C:\\docs\\보고서.{extension}")).is_err());
+        }
+    }
+    #[test]
+    fn local_check_keeps_path_rules_but_not_the_extension_block() {
+        assert!(validate_local("C:\\docs\\설치.exe").is_ok());
+        for path in ["file.hwp", "\\\\host\\x.hwp", "C:\\x.hwp:evil", "C:\\x\0.hwp", "C:\\a. "] {
+            assert!(validate_local(path).is_err(), "{path:?}");
         }
     }
     #[test]

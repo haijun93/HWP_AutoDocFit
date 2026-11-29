@@ -1,5 +1,6 @@
 //! NTFS 볼륨 직접 읽기: `FSCTL_ENUM_USN_DATA`로 MFT 항목 열거, `FSCTL_READ_USN_JOURNAL`로 변경 따라잡기.
 //! 볼륨 열기에 관리자 권한이 필요하다(없으면 `Error::AccessDenied`). 파일 내용은 열지 않는다(이름·부모·속성만).
+use std::collections::HashMap;
 use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::{
@@ -7,13 +8,14 @@ use windows_sys::Win32::Foundation::{
     INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, GetDriveTypeW,
-    GetLogicalDrives, GetVolumeInformationW, OPEN_EXISTING,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_DESCRIPTOR, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdType, GetDriveTypeW,
+    GetFileInformationByHandle, GetLogicalDrives, GetVolumeInformationW, OPEN_EXISTING, OpenFileById,
 };
 use windows_sys::Win32::System::IO::DeviceIoControl;
 
 use crate::build::Builder;
-use crate::source::{Change, kind_from_reason, rec_of};
+use crate::source::{Change, ChangeKind, attr, kind_from_reason, rec_of};
 use crate::{Error, Result};
 
 const FSCTL_ENUM_USN_DATA: u32 = 0x0009_00b3;
@@ -179,6 +181,19 @@ impl Volume {
         wait_secs: Option<u64>,
         buf: &mut Vec<u8>,
     ) -> Result<(i64, Vec<Change>)> {
+        let (next, changes, _) = self.read_usn_frn(vol, j, start, wait_secs, buf)?;
+        Ok((next, changes))
+    }
+
+    /// `read_usn`에 변경마다의 전체 파일 참조 번호를 더한 것(`file_meta`에 넘긴다).
+    pub fn read_usn_frn(
+        &self,
+        vol: u16,
+        j: &Journal,
+        start: i64,
+        wait_secs: Option<u64>,
+        buf: &mut Vec<u8>,
+    ) -> Result<(i64, Vec<Change>, Vec<u64>)> {
         if buf.len() < 64 * 1024 {
             buf.resize(64 * 1024, 0);
         }
@@ -193,7 +208,9 @@ impl Volume {
             Ok(n) if n >= 8 => {
                 let next = i64::from_le_bytes(buf[0..8].try_into().unwrap());
                 let mut out = Vec::new();
+                let mut frns = Vec::new();
                 parse_records(&buf[8..n], |r| {
+                    frns.push(r.frn);
                     out.push(Change {
                         vol,
                         rec: rec_of(r.frn),
@@ -204,9 +221,9 @@ impl Volume {
                         time: r.time,
                     })
                 });
-                Ok((next, out))
+                Ok((next, out, frns))
             }
-            Ok(_) => Ok((start, Vec::new())),
+            Ok(_) => Ok((start, Vec::new(), Vec::new())),
             Err(ERROR_JOURNAL_ENTRY_DELETED) => {
                 Err(Error::Rescan("journal entries deleted".into()))
             }
@@ -217,6 +234,62 @@ impl Volume {
             Err(e) => Err(Error::Io(std::io::Error::from_raw_os_error(e as i32))),
         }
     }
+}
+
+impl Volume {
+    /// 변경마다 지금의 크기·고친 시각(지우기·이미 없는 것·열 수 없는 것은 None). USN 기록에는 크기가 없어
+    /// 바뀐 항목만 참조 번호로 연다(속성 읽기 권한만: 내용·클라우드 내려받기를 건드리지 않는다).
+    /// 한 묶음에 같은 파일의 기록이 여러 번 오면 한 번만 연다. 폴더는 크기가 없어 열지 않는다(기록 시각을 쓴다).
+    pub fn file_meta(&self, changes: &[Change], frns: &[u64]) -> Vec<Option<FileMeta>> {
+        let mut cache: HashMap<u64, Option<FileMeta>> = HashMap::new();
+        changes
+            .iter()
+            .zip(frns)
+            .map(|(c, &frn)| {
+                if c.kind != ChangeKind::Upsert || c.attrs & attr::DIRECTORY != 0 {
+                    return None;
+                }
+                *cache.entry(frn).or_insert_with(|| stat_by_id(self.0, frn))
+            })
+            .collect()
+    }
+}
+
+/// 크기(폴더는 모름)·고친 시각(FILETIME).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileMeta {
+    pub size: Option<u64>,
+    pub mtime: i64,
+}
+
+/// `hint`(같은 볼륨의 아무 핸들)와 파일 참조 번호로 크기·고친 시각을 읽는다.
+pub fn stat_by_id(hint: HANDLE, frn: u64) -> Option<FileMeta> {
+    const FILE_READ_ATTRIBUTES: u32 = 0x80;
+    let mut id: FILE_ID_DESCRIPTOR = unsafe { std::mem::zeroed() };
+    id.dwSize = std::mem::size_of::<FILE_ID_DESCRIPTOR>() as u32;
+    id.Type = FileIdType;
+    id.Anonymous.FileId = frn as i64;
+    let h = unsafe {
+        OpenFileById(
+            hint,
+            &id,
+            FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+    };
+    if h == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut d: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let ok = unsafe { GetFileInformationByHandle(h, &mut d) };
+    unsafe { CloseHandle(h) };
+    (ok != 0).then(|| FileMeta {
+        size: (d.dwFileAttributes & attr::DIRECTORY == 0)
+            .then(|| ((d.nFileSizeHigh as u64) << 32) | d.nFileSizeLow as u64),
+        mtime: ((d.ftLastWriteTime.dwHighDateTime as i64) << 32) | d.ftLastWriteTime.dwLowDateTime as i64,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -389,6 +462,37 @@ mod tests {
         // 이 시험은 드라이브 문자만 본다(파일을 열지 않음).
         let d = fixed_drives();
         assert!(!d.is_empty());
+    }
+
+    /// 참조 번호로 크기·시각 읽기(관리자 권한 없이 폴더 핸들을 힌트로). 실제 USN 기록과의 결합은 관리자 시험 필요.
+    #[test]
+    fn stat_by_file_id_reads_size_and_time() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("크기.bin");
+        std::fs::write(&path, vec![0u8; 1234]).unwrap();
+        let file = std::fs::File::open(&path).unwrap();
+        let mut d: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+        assert_ne!(unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut d) }, 0);
+        drop(file);
+        let frn = ((d.nFileIndexHigh as u64) << 32) | d.nFileIndexLow as u64;
+        let dir = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(t.path())
+            .unwrap();
+        let hint = dir.as_raw_handle() as HANDLE;
+        let m = stat_by_id(hint, frn).expect("open by id");
+        assert_eq!(m.size, Some(1234));
+        assert!(m.mtime > 0);
+        let started = std::time::Instant::now();
+        for _ in 0..5000 {
+            assert!(stat_by_id(hint, frn).is_some());
+        }
+        eprintln!("stat_by_id: {:.1} us/call", started.elapsed().as_secs_f64() * 1e6 / 5000.0);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(stat_by_id(hint, frn), None);
     }
 
     /// 관리자 권한이 있을 때만 실제 MFT를 읽는다(없으면 건너뜀).

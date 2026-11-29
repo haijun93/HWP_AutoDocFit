@@ -4,20 +4,27 @@
 //! 상태 기계(한곳에서 읽힘: `names_status.state`):
 //! - `empty` → (`names_build` 또는 서비스 시작) → `building` → `ready` | `failed`
 //! - `ready` → (`names_build`) → `building`(그동안 옛 색인으로 계속 답함) → `ready` | `failed`(옛 색인 유지)
-//! - `ready`에서 USN 따라가기가 저널 잘림을 만나면 `last_error`에 적고 그 볼륨 따라가기만 멈춘다(다시 `names_build`).
-//! - 불가능한 전이: `building` 중 `names_build`(거절), `empty`에서 `names_query`(오류 `names index unavailable`).
+//! - `ready`에서 USN 따라가기가 멈추면(저널 잘림 등) 스스로 다시 만든다. 그동안 `state`는 `ready` 그대로이고
+//!   옛 색인으로 답하며 진행은 `refresh`에 보인다(상태 기계·간격 제한은 `names/refresh.rs`).
+//! - 불가능한 전이: `building`·자동 재생성 중 `names_build`(거절), `empty`에서 `names_query`(오류 `names index unavailable`).
 //!
 //! 서비스 모드(SYSTEM): 고정 드라이브마다 NTFS면 MFT 열거 + USN 따라가기, 아니면(또는 볼륨을 못 열면) 디렉터리 순회.
 //! 결과에서 다른 사용자 프로필·`$Recycle.Bin`·`System Volume Information`을 뺀다(TM1 §1-5, IS1 Q9).
 //! 사용자 모드: `roots`(조사 폴더)만 디렉터리 순회, 제외 없음(그 사용자가 열 수 있는 것만 보임).
+//! 디렉터리 순회 원천은 `ReadDirectoryChangesW` 감시로 갱신한다.
+mod refresh;
+
 use crate::Result;
+use refresh::{Recovery, Sources, Timing, WatchRoot, Watched};
+use kfind_names::ntfs::Journal;
+use kfind_names::watch::Watcher;
 use kfind_names::query::hits;
 use kfind_names::query::parse_groups;
 use kfind_names::{Builder, Names, Options, Searcher, Sort};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
 
 pub const MAX_LIMIT: usize = 1000;
@@ -45,19 +52,35 @@ impl State {
 
 #[derive(Debug, Clone, Default)]
 struct VolInfo {
+    vol: u16,
     name: String,
     source: &'static str,
     entries: usize,
     ms: f64,
     note: Option<String>,
+    /// 갱신 원천(`usn`·`watch`·`none`)과 그 상태(`names/refresh.rs`).
+    live: &'static str,
+    live_state: &'static str,
+    live_error: Option<String>,
+    rescans: u64,
 }
 
 struct Info {
     state: State,
+    /// 자동 재생성이 만들기를 돌리는 중(`state`는 `ready` 그대로).
+    refreshing: bool,
     build_ms: f64,
     vols: Vec<VolInfo>,
     last_error: Option<String>,
-    followers: usize,
+}
+
+/// 만들기 한 번의 결과.
+struct Collected {
+    names: Names,
+    vols: Vec<VolInfo>,
+    journals: Vec<(u16, char, Journal)>,
+    watcher: Option<Watcher>,
+    watched: Vec<Watched>,
 }
 
 pub struct NamesService {
@@ -66,11 +89,15 @@ pub struct NamesService {
     info: Mutex<Info>,
     searchers: Mutex<HashMap<String, Searcher>>,
     deny: Mutex<HashMap<String, (u64, Vec<u32>)>>,
-    /// USN 반영·기본판 다시 만들기를 한 번에 하나만.
+    /// USN·감시 반영과 기본판 다시 만들기를 한 번에 하나만.
     writer: Mutex<()>,
-    stop: AtomicBool,
-    #[cfg(windows)]
-    followers: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// 색인 갈아 끼우기·원천 시작/멈춤을 한 번에 하나만.
+    lifecycle: Mutex<()>,
+    sources: Mutex<Sources>,
+    recovery: Mutex<Recovery>,
+    recovery_wake: Condvar,
+    closed: AtomicBool,
+    timing: Mutex<Timing>,
 }
 
 fn sort_of(s: Option<&str>) -> Result<Sort> {
@@ -122,13 +149,16 @@ impl NamesService {
         Arc::new(NamesService {
             mode,
             names: RwLock::new(None),
-            info: Mutex::new(Info { state: State::Empty, build_ms: 0.0, vols: Vec::new(), last_error: None, followers: 0 }),
+            info: Mutex::new(Info { state: State::Empty, refreshing: false, build_ms: 0.0, vols: Vec::new(), last_error: None }),
             searchers: Mutex::new(HashMap::new()),
             deny: Mutex::new(HashMap::new()),
             writer: Mutex::new(()),
-            stop: AtomicBool::new(false),
-            #[cfg(windows)]
-            followers: Mutex::new(Vec::new()),
+            lifecycle: Mutex::new(()),
+            sources: Mutex::new(Sources::default()),
+            recovery: Mutex::new(Recovery::new(Timing::default())),
+            recovery_wake: Condvar::new(),
+            closed: AtomicBool::new(false),
+            timing: Mutex::new(Timing::default()),
         })
     }
 
@@ -149,9 +179,12 @@ impl NamesService {
                 return Err("invalid roots".into());
             }
         }
+        if self.closed.load(Ordering::SeqCst) {
+            return Err("names service stopped".into());
+        }
         {
             let mut i = self.info.lock().map_err(|_| "names info poisoned")?;
-            if i.state == State::Building {
+            if i.state == State::Building || i.refreshing {
                 return Err("names build already running".into());
             }
             i.state = State::Building;
@@ -163,13 +196,45 @@ impl NamesService {
 
     /// 지금 스레드에서 만든다(시험·서비스 시작용).
     pub fn build_now(self: &Arc<Self>, roots: Option<Vec<String>>) {
+        self.run_build(roots, false);
+    }
+
+    /// 만들고 갈아 끼운다. `auto`는 원천 고장에 따른 자동 재생성. 성공하면 true.
+    fn run_build(self: &Arc<Self>, roots: Option<Vec<String>>, auto: bool) -> bool {
         let started = Instant::now();
-        // 잠금 순서: names → info 를 동시에 쥐지 않는다(질의·상태·USN 반영과 교착 없음).
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.collect(roots)));
+        // 잠금 순서: names → info 를 동시에 쥐지 않는다(질의·상태·변경 반영과 교착 없음).
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.collect(roots.clone())));
         match r {
-            Ok(Ok((names, vols, journals))) => {
-                self.stop_followers();
+            Ok(Ok(c)) => {
+                let Collected { mut names, vols, journals, watcher, watched } = c;
+                let timing = *self.timing.lock().unwrap_or_else(|e| e.into_inner());
+                let trees: Vec<WatchRoot> = watched.iter().map(|w| WatchRoot::new(w, &names, timing)).collect();
+                let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                if self.closed.load(Ordering::SeqCst) {
+                    return true;
+                }
+                self.halt_sources();
+                let (epoch, lost) = {
+                    let mut r = self.recovery.lock().unwrap_or_else(|e| e.into_inner());
+                    r.epoch += 1;
+                    r.phase = refresh::Phase::Idle;
+                    r.backoff.mark_ok(Instant::now());
+                    r.rebuilds += u64::from(auto);
+                    r.roots = roots;
+                    // 저널로 따라가던 드라이브의 저널이 없어졌으면 계속 고장으로 본다.
+                    let lost: Vec<String> = vols
+                        .iter()
+                        .filter(|v| v.source == "mft" && v.live == "none" && r.journaled.contains(&v.name))
+                        .map(|v| v.name.clone())
+                        .collect();
+                    r.journaled.extend(vols.iter().filter(|v| v.live == "usn").map(|v| v.name.clone()));
+                    (r.epoch, lost)
+                };
+                self.recovery_wake.notify_all();
                 if let Ok(mut g) = self.names.write() {
+                    if let Some(old) = g.as_ref() {
+                        names.continue_generation(old.generation());
+                    }
                     *g = Some(names);
                 }
                 if let Ok(mut d) = self.deny.lock() {
@@ -180,8 +245,14 @@ impl NamesService {
                     info.build_ms = started.elapsed().as_secs_f64() * 1000.0;
                     info.vols = vols;
                     info.state = State::Ready;
+                    info.refreshing = false;
+                    info.last_error = None;
                 }
-                self.start_followers(journals);
+                self.start_sources(epoch, journals, watcher, trees);
+                if !lost.is_empty() {
+                    self.report_failure(epoch, format!("usn journal unavailable: {}", lost.join(", ")));
+                }
+                true
             }
             other => {
                 let msg = match other {
@@ -192,27 +263,57 @@ impl NamesService {
                 let mut info = self.info.lock().unwrap_or_else(|e| e.into_inner());
                 info.last_error = Some(msg.clone());
                 info.state = if have { State::Ready } else { State::Failed(msg) };
+                info.refreshing = false;
+                false
             }
         }
     }
 
-    #[allow(clippy::type_complexity)]
-    fn collect(&self, roots: Option<Vec<String>>) -> Result<(Names, Vec<VolInfo>, Vec<(u16, char, kfind_names::ntfs::Journal)>)> {
+    fn collect(&self, roots: Option<Vec<String>>) -> Result<Collected> {
         let mut b = Builder::new();
-        let mut vols = Vec::new();
+        let mut vols: Vec<VolInfo> = Vec::new();
         let mut journals = Vec::new();
+        let mut watcher: Option<Watcher> = None;
+        let mut watched: Vec<Watched> = Vec::new();
+        // 순회 하나: 감시를 먼저 걸고 훑는다(훑는 동안의 변경은 쌓였다가 반영된다).
+        let mut walk = |b: &mut Builder, root: &str| {
+            if watcher.is_none() {
+                watcher = Watcher::new().ok();
+            }
+            let (id, error) = match &watcher {
+                Some(w) => {
+                    let (id, r) = w.add(root);
+                    (Some(id), r.err())
+                }
+                None => (None, Some("watcher unavailable".to_string())),
+            };
+            let st = kfind_names::walk::index_tree(b, root);
+            let vol = b.volume_count() - 1;
+            if let Some(id) = id {
+                watched.push(Watched { vol, id, path: root.to_string(), error: error.clone() });
+            }
+            let info = VolInfo {
+                vol,
+                source: "walk",
+                live: "watch",
+                live_state: if error.is_some() { "unavailable" } else { "watching" },
+                live_error: error,
+                ..Default::default()
+            };
+            (st, info)
+        };
         match roots {
             Some(roots) => {
                 for r in roots {
                     let t = Instant::now();
                     let before = b.len();
-                    let st = kfind_names::walk::index_tree(&mut b, &r);
+                    let (st, info) = walk(&mut b, &r);
                     vols.push(VolInfo {
                         name: r,
-                        source: "walk",
                         entries: b.len() - before,
                         ms: t.elapsed().as_secs_f64() * 1000.0,
                         note: (st.errors > 0).then(|| format!("{} folders unreadable", st.errors)),
+                        ..info
                     });
                 }
             }
@@ -221,27 +322,33 @@ impl NamesService {
                     let t = Instant::now();
                     let before = b.len();
                     let mut note = None;
-                    let mut source = "walk";
+                    let mut info = None;
                     if fs == "NTFS" {
                         match kfind_names::ntfs::index_volume(&mut b, letter) {
                             Ok((vol, j, _)) => {
-                                source = "mft";
-                                if let Some(j) = j {
+                                let live = if let Some(j) = j {
                                     journals.push((vol, letter, j));
+                                    ("usn", "following")
                                 } else {
                                     note = Some("no USN journal".into());
-                                }
+                                    ("none", "none")
+                                };
+                                info = Some(VolInfo { vol, source: "mft", live: live.0, live_state: live.1, ..Default::default() });
                             }
                             Err(e) => note = Some(format!("mft: {e}")),
                         }
                     }
-                    if source == "walk" {
-                        let st = kfind_names::walk::index_tree(&mut b, &format!("{letter}:"));
-                        if st.errors > 0 {
-                            note = Some(format!("{}; {} folders unreadable", note.unwrap_or_default(), st.errors));
+                    let info = match info {
+                        Some(i) => i,
+                        None => {
+                            let (st, i) = walk(&mut b, &format!("{letter}:"));
+                            if st.errors > 0 {
+                                note = Some(format!("{}; {} folders unreadable", note.unwrap_or_default(), st.errors));
+                            }
+                            i
                         }
-                    }
-                    vols.push(VolInfo { name: format!("{letter}:"), source, entries: b.len() - before, ms: t.elapsed().as_secs_f64() * 1000.0, note });
+                    };
+                    vols.push(VolInfo { name: format!("{letter}:"), entries: b.len() - before, ms: t.elapsed().as_secs_f64() * 1000.0, note, ..info });
                 }
             }
         }
@@ -258,75 +365,7 @@ impl NamesService {
         for (vol, _, j) in &journals {
             names.set_journal(*vol, j.id, j.next_usn);
         }
-        Ok((names, vols, journals))
-    }
-
-    #[cfg(windows)]
-    fn start_followers(self: &Arc<Self>, journals: Vec<(u16, char, kfind_names::ntfs::Journal)>) {
-        self.stop.store(false, Ordering::SeqCst);
-        let mut hs = self.followers.lock().unwrap_or_else(|e| e.into_inner());
-        for (vol, letter, j) in journals {
-            let me = self.clone();
-            if let Ok(h) = std::thread::Builder::new().name(format!("usn-{letter}")).spawn(move || me.follow(vol, letter, j)) {
-                hs.push(h);
-            }
-        }
-        if let Ok(mut i) = self.info.lock() {
-            i.followers = hs.len();
-        }
-    }
-
-    /// 볼륨 하나의 USN 기록을 막힘 읽기로 따라가며 반영한다(새 기록이 없으면 깨지 않음).
-    #[cfg(windows)]
-    fn follow(&self, vol: u16, letter: char, j: kfind_names::ntfs::Journal) {
-        let v = match kfind_names::ntfs::Volume::open(letter) {
-            Ok(v) => v,
-            Err(e) => return self.note(format!("usn {letter}: {e}")),
-        };
-        let mut next = j.next_usn;
-        let mut buf = Vec::new();
-        while !self.stop.load(Ordering::SeqCst) {
-            match v.read_usn(vol, &j, next, Some(0), &mut buf) {
-                Ok((n, changes)) => {
-                    next = n;
-                    if self.stop.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    if !changes.is_empty() {
-                        self.apply(vol, &changes, j.id, next);
-                    }
-                }
-                Err(e) => {
-                    if !self.stop.load(Ordering::SeqCst) {
-                        self.note(format!("usn {letter}: {e}"));
-                    }
-                    break;
-                }
-            }
-        }
-    }
-
-    /// 변경 묶음 반영. 덧붙임이 기본판의 5%나 6만 항목을 넘으면 기본판을 다시 만든다(질의는 계속 옛 것으로).
-    pub fn apply(&self, vol: u16, changes: &[kfind_names::Change], journal_id: u64, next_usn: i64) {
-        let _w = self.writer.lock().unwrap_or_else(|e| e.into_inner());
-        let need_compact = {
-            let Ok(mut g) = self.names.write() else { return };
-            let Some(n) = g.as_mut() else { return };
-            for c in changes {
-                n.apply(c);
-            }
-            n.set_journal(vol, journal_id, next_usn);
-            n.delta_count() > 60_000 || n.delta_count() * 20 > n.len()
-        };
-        if need_compact {
-            let fresh = match self.names.read() {
-                Ok(g) => g.as_ref().map(|n| n.compact()),
-                Err(_) => None,
-            };
-            if let (Some(f), Ok(mut g)) = (fresh, self.names.write()) {
-                *g = Some(f);
-            }
-        }
+        Ok(Collected { names, vols, journals, watcher, watched })
     }
 
     fn note(&self, e: String) {
@@ -335,21 +374,14 @@ impl NamesService {
         }
     }
 
-    #[cfg(windows)]
-    pub fn stop_followers(&self) {
-        use std::os::windows::io::AsRawHandle;
-        self.stop.store(true, Ordering::SeqCst);
-        let hs: Vec<_> = std::mem::take(&mut *self.followers.lock().unwrap_or_else(|e| e.into_inner()));
-        for h in &hs {
-            // 막혀 있는 DeviceIoControl을 깨운다.
-            unsafe { windows_sys::Win32::System::IO::CancelSynchronousIo(h.as_raw_handle() as _) };
-        }
-        for h in hs {
-            let _ = h.join();
-        }
-        if let Ok(mut i) = self.info.lock() {
-            i.followers = 0;
-        }
+    /// 서비스 멈춤: 원천을 모두 멈추고 합류한다. 예약·진행 중인 재생성은 버린다(끝). 다시 만들 수 없다.
+    pub fn shutdown(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // 갈아 끼우는 중이면 끝나기를 기다린 뒤에 `stopped`를 적는다(`idle`로 덮이지 않게).
+        let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+        self.recovery.lock().unwrap_or_else(|e| e.into_inner()).phase = refresh::Phase::Stopped;
+        self.recovery_wake.notify_all();
+        self.halt_sources();
     }
 
     /// 그 SID가 보면 안 되는 폴더(다른 사용자 프로필·휴지통·시스템 볼륨 정보). 사용자 모드는 없음.
@@ -568,19 +600,17 @@ impl NamesService {
             let g = self.names.read().map_err(|_| "names poisoned")?;
             g.as_ref().map(|n| (n.len(), n.generation(), n.heap_bytes(), n.delta_count())).unwrap_or((0, 0, 0, 0))
         };
+        let followers = self.sources.lock().map_err(|_| "names sources poisoned")?.usn.iter().filter(|h| !h.is_finished()).count();
+        let recovery = self.recovery.lock().map_err(|_| "names recovery poisoned")?.json();
         let i = self.info.lock().map_err(|_| "names info poisoned")?;
-        let vols: Vec<Value> = i
-            .vols
-            .iter()
-            .map(|v| json!({"name":v.name,"source":v.source,"entries":v.entries,"ms":v.ms,"note":v.note}))
-            .collect();
+        let vols: Vec<Value> = i.vols.iter().map(refresh::volume_json).collect();
         Ok(json!({
             "state": i.state.name(), "mode": self.mode, "entries": entries, "generation": generation,
             "heap_bytes": heap, "delta": delta, "build_ms": i.build_ms, "volumes": vols,
-            "usn_followers": i.followers, "last_error": i.last_error,
+            "usn_followers": followers, "last_error": i.last_error, "refresh": recovery,
             "failed": match &i.state { State::Failed(e) => Some(e.clone()), _ => None },
             "version": 2,
-            "features": ["names_list", "metadata_v2"],
+            "features": ["names_list", "metadata_v2", "live_refresh"],
             "commands": ["names_build", "names_query", "names_related", "names_snapshot", "names_list", "names_status"],
         }))
     }
@@ -839,6 +869,196 @@ mod tests {
         assert!(features.iter().any(|f| f == "names_list"));
         let commands = status["commands"].as_array().expect("commands");
         assert!(commands.iter().any(|c| c == "names_list"));
+    }
+
+    use refresh::{Backoff, Phase};
+    use std::time::Duration;
+
+    const MS: fn(u64) -> Duration = Duration::from_millis;
+
+    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !ok() {
+            assert!(t.elapsed() < Duration::from_secs(10), "timeout: {what}");
+            std::thread::sleep(MS(5));
+        }
+    }
+
+    fn built(root: &std::path::Path, rebuild_base: Duration) -> Arc<NamesService> {
+        let svc = NamesService::new("user");
+        let timing = Timing { rebuild: (rebuild_base, rebuild_base * 4, Duration::from_secs(600)), ..Default::default() };
+        *svc.timing.lock().unwrap() = timing;
+        *svc.recovery.lock().unwrap() = Recovery::new(timing);
+        svc.build_now(Some(vec![root.to_string_lossy().into_owned()]));
+        assert_eq!(svc.state(), State::Ready);
+        svc
+    }
+
+    fn total(svc: &NamesService, text: &str) -> u64 {
+        svc.query("S-1-5-21-7", text, 100, None, false, Arc::new(AtomicBool::new(false))).unwrap()["total"].as_u64().unwrap()
+    }
+
+    fn refresh_of(svc: &NamesService) -> Value {
+        svc.status().unwrap()["refresh"].clone()
+    }
+
+    fn fail(svc: &Arc<NamesService>, why: &str) {
+        let epoch = svc.recovery.lock().unwrap().epoch;
+        svc.report_failure(epoch, why.into());
+    }
+
+    #[test]
+    fn backoff_doubles_to_a_cap_and_resets_only_after_a_quiet_period() {
+        let mut b = Backoff::new(MS(100), MS(500), MS(10_000));
+        let t0 = Instant::now();
+        let delays: Vec<u128> = (0..5).map(|_| b.next(t0).as_millis()).collect();
+        assert_eq!(delays, vec![100, 200, 400, 500, 500]);
+        // 성공 직후 또 고장: 간격은 줄지 않는다.
+        b.mark_ok(t0);
+        assert_eq!(b.next(t0 + MS(9_999)), MS(500));
+        b.mark_ok(t0);
+        assert_eq!(b.next(t0 + MS(10_000)), MS(100));
+        // 아주 여러 번이어도 넘치지 않는다.
+        for _ in 0..100 {
+            assert!(b.next(t0) <= MS(500));
+        }
+    }
+
+    #[test]
+    fn a_failed_follower_rebuilds_itself_and_the_old_index_keeps_answering() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("합성대장.hwpx"), b"x").unwrap();
+        let svc = built(data.path(), MS(30));
+        let generation = svc.status().unwrap()["generation"].as_u64().unwrap();
+        assert_eq!(refresh_of(&svc)["state"], "idle");
+        {
+            // 갈아 끼우기 직전에 붙들어 두면 '다시 만드는 중'을 볼 수 있다.
+            let _hold = svc.lifecycle.lock().unwrap();
+            fail(&svc, "usn Z: rescan needed: journal entries deleted");
+            // 같은 고장이 겹쳐 와도 예약은 하나.
+            fail(&svc, "usn Z: rescan needed: journal entries deleted");
+            wait_for("rebuilding", || refresh_of(&svc)["state"] == "rebuilding");
+            let s = svc.status().unwrap();
+            assert_eq!(s["state"], "ready", "{s}");
+            assert_eq!(s["refresh"]["attempts"], 1);
+            assert!(s["refresh"]["reason"].as_str().unwrap().contains("journal entries deleted"));
+            assert!(s["last_error"].as_str().unwrap().contains("usn Z"));
+            assert_eq!(total(&svc, "합성대장"), 1);
+            assert!(svc.build(Some(vec![data.path().to_string_lossy().into_owned()])).unwrap_err().to_string().contains("already running"));
+        }
+        wait_for("rebuilt", || refresh_of(&svc)["rebuilds"] == 1 && refresh_of(&svc)["state"] == "idle");
+        let s = svc.status().unwrap();
+        assert!(s["last_error"].is_null(), "{s}");
+        assert!(s["generation"].as_u64().unwrap() > generation, "{s}");
+        assert_eq!(total(&svc, "합성대장"), 1);
+        svc.shutdown();
+    }
+
+    #[test]
+    fn failing_rebuilds_are_spaced_out_and_shutdown_ends_them() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(data.path().join("합성대장.hwpx"), b"x").unwrap();
+        let svc = built(data.path(), MS(40));
+        // 다시 만들 대상이 읽히지 않게 한다.
+        svc.recovery.lock().unwrap().roots = Some(vec![data.path().join("없는폴더").to_string_lossy().into_owned()]);
+        let started = Instant::now();
+        fail(&svc, "usn Z: rescan needed: journal not active");
+        wait_for("4th attempt", || refresh_of(&svc)["attempts"].as_u64() >= Some(4));
+        // 40 + 80 + 160 ms(상한 160)를 기다린 뒤에야 네 번째 예약.
+        assert!(started.elapsed() >= MS(280), "{:?}", started.elapsed());
+        let s = svc.status().unwrap();
+        assert_eq!(s["state"], "ready", "{s}");
+        assert_eq!(s["refresh"]["rebuilds"], 0);
+        assert!(s["last_error"].as_str().unwrap().contains("indexed nothing"), "{s}");
+        assert_eq!(total(&svc, "합성대장"), 1, "옛 색인으로 답한다");
+        std::thread::sleep(MS(500));
+        let attempts = refresh_of(&svc)["attempts"].as_u64().unwrap();
+        assert!(attempts <= 9, "상한 간격 160ms: {attempts}");
+
+        let t = Instant::now();
+        svc.shutdown();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        assert_eq!(refresh_of(&svc)["state"], "stopped");
+        std::thread::sleep(MS(400));
+        assert_eq!(refresh_of(&svc)["state"], "stopped");
+        assert_eq!(svc.recovery.lock().unwrap().phase, Phase::Stopped);
+        assert!(svc.build(Some(vec![data.path().to_string_lossy().into_owned()])).is_err());
+    }
+
+    #[test]
+    fn shutdown_while_waiting_returns_at_once() {
+        let data = tempfile::tempdir().unwrap();
+        let svc = built(data.path(), Duration::from_secs(60));
+        fail(&svc, "usn Z: io");
+        assert_eq!(refresh_of(&svc)["state"], "waiting");
+        assert!(refresh_of(&svc)["retry_in_ms"].as_u64().unwrap() > 50_000);
+        let t = Instant::now();
+        svc.shutdown();
+        assert!(t.elapsed() < Duration::from_secs(2));
+        wait_for("recover thread exits", || Arc::strong_count(&svc) == 1);
+    }
+
+    /// 멈춤 표지를 본 뒤에야 막히는 읽기(취소 한 번으로는 못 깨우는 순서)도 합류된다.
+    #[test]
+    fn halting_cancels_a_read_that_blocks_after_the_first_cancel() {
+        use std::io::Read;
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let h = std::thread::spawn(move || {
+            std::thread::sleep(MS(100));
+            let mut b = [0u8; 1];
+            assert!(reader.read(&mut b).is_err());
+        });
+        let t = Instant::now();
+        refresh::cancel_and_join(h);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        drop(writer);
+    }
+
+    #[test]
+    fn usn_changes_carry_size_and_time() {
+        use kfind_names::ntfs::FileMeta;
+        use kfind_names::{Change, ChangeKind};
+        let svc = make_test_service(0);
+        let change = |name: &str| Change { vol: 0, rec: 100, parent: 12, name: name.into(), attrs: 0x20, kind: ChangeKind::Upsert, time: 7 };
+        svc.apply_usn(0, &[change("보고서.hwpx")], &[Some(FileMeta { size: Some(999), mtime: 134_000_000_000_000_000 })], 1, 2);
+        let item = |text: &str| svc.query("s", text, 1, None, false, Arc::new(AtomicBool::new(false))).unwrap()["items"][0].clone();
+        assert_eq!((item("보고서.hwpx")["size"].as_u64(), item("보고서.hwpx")["mtime"].as_i64()), (Some(999), Some(134_000_000_000_000_000)));
+        // 크기를 못 읽으면(이미 지워짐 등) 옛 크기를 두고 기록 시각을 쓴다.
+        svc.apply_usn(0, &[change("새이름.hwpx")], &[None], 1, 3);
+        assert_eq!((item("새이름")["size"].as_u64(), item("새이름")["mtime"].as_i64()), (Some(999), Some(7)));
+    }
+
+    #[test]
+    fn overflow_rescans_are_rate_limited() {
+        use kfind_names::watch::RootEvents;
+        let data = tempfile::tempdir().unwrap();
+        let svc = NamesService::new("user");
+        let mut b = Builder::new();
+        kfind_names::walk::index_tree(&mut b, &data.path().to_string_lossy());
+        let names = b.finish();
+        let watched = Watched { vol: 0, id: 0, path: data.path().to_string_lossy().into_owned(), error: None };
+        let mut root = WatchRoot::new(&watched, &names, Timing::default());
+        let stop = AtomicBool::new(false);
+        let overflow = |svc: &NamesService, root: &mut WatchRoot| {
+            svc.on_batch(root, RootEvents { overflow: true, ..Default::default() }, &stop);
+            root.rescan_due.unwrap()
+        };
+        let first = overflow(&svc, &mut root);
+        assert!(first >= Instant::now() + Duration::from_secs(1));
+        // 기다리는 동안 또 넘쳐도 예약은 그대로(밀리지도 겹치지도 않음).
+        assert_eq!(overflow(&svc, &mut root), first);
+        // 때가 되면 뿌리를 다시 훑어 놓친 변경을 반영한다(감시 알림 없이).
+        *svc.names.write().unwrap() = Some(names);
+        svc.info.lock().unwrap().state = State::Ready;
+        std::fs::write(data.path().join("놓친파일.txt"), b"").unwrap();
+        let watcher = Watcher::new().unwrap();
+        svc.run_due(&watcher, &mut root, &stop);
+        assert_eq!(total(&svc, "놓친파일"), 0, "예약 시각 전에는 훑지 않는다");
+        std::thread::sleep(first.saturating_duration_since(Instant::now()) + MS(20));
+        svc.run_due(&watcher, &mut root, &stop);
+        assert_eq!((total(&svc, "놓친파일"), root.rescan_due), (1, None));
+        // 훑고 나서 곧 또 넘치면 더 오래 기다린다.
+        assert!(overflow(&svc, &mut root) >= Instant::now() + Duration::from_secs(3));
     }
 
     #[test]

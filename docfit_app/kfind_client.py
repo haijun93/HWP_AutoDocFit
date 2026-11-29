@@ -269,6 +269,18 @@ class KfindClient:
         return self._request("count", id=request_id, text=q, scope=scope,
                              filters=filters or {}, sources=sources, split=split)
 
+    def names_query(self, text, *, request_id, limit=1000, sort="date", timeout=0.5):
+        """파일명 색인 한 번 조회(``items``·``total``).
+
+        본문 색인의 판 번호·상태와 무관하므로 연결 확인(status)을 거치지 않고, 실패해도
+        본문 검색의 연결 상태·재시도 간격을 바꾸지 않는다.
+        """
+        response = self._exchange({"command": "names_query", "id": request_id, "text": text,
+                                   "limit": limit, "sort": sort}, self._clock() + timeout)
+        if response.get("id") != request_id or not isinstance(response.get("items"), list):
+            raise KfindError("파일명 응답 형식 오류")
+        return response
+
     def cancel(self, request_id):
         # 별도 연결이므로 질의 응답을 기다리는 잠금을 잡지 않는다.
         return self._request("cancel", id=request_id)

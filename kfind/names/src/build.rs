@@ -54,6 +54,11 @@ impl Builder {
         self.rec.len()
     }
 
+    /// 지금까지 더한 볼륨 수(마지막 볼륨 번호 + 1).
+    pub fn volume_count(&self) -> u16 {
+        self.vols.len() as u16
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rec.is_empty()
     }
