@@ -57,7 +57,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::clip::Capture;
 use crate::hotkey::{hotkey_failure_body, hotkey_failure_notice, parse_hotkey};
-use crate::store::{Settings, Store, Summary};
+use crate::store::{Recording, Settings, Store, Summary};
 use crate::util::{now, wide};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -79,7 +79,7 @@ pub enum TimelineMsg {
         generation: u64,
         roots: Vec<String>,
         /// 설정에 있는 조사 폴더 전체(지금 열 수 없는 것 포함). 색인 정리 기준.
-        configured: Vec<String>,
+        configured: Option<Vec<String>>,
         mtime_only: bool,
     },
     ScanRoot {
@@ -140,7 +140,7 @@ pub const CAPTURE_FILE_MARK: &[u8] = b"kagent:capture-file";
 
 /// 화면캡처 폴더에 새로 생긴 그림 파일을 '화면캡처' 항목으로 기록한다. 내용은 저장하지 않고 경로만(파일 항목).
 fn record_capture(path: &str) {
-    if !capture_dirs::is_capture_image(path) {
+    if !capture_dirs::is_capture_image(path) || app().settings.lock().unwrap().halted {
         return;
     }
     if capture_dirs::is_clipboard_twin(now_ms(), app().last_clip_image.load(Ordering::Relaxed)) {
@@ -175,7 +175,7 @@ fn record_capture(path: &str) {
         let Ok((id, _)) = store.insert("files", path.as_bytes(), CAPTURE_FILE_MARK, &preview, "screenshot", t) else {
             return;
         };
-        let _ = store.enforce(&settings, t);
+        let _ = store.enforce_recording(&settings, t);
         id
     };
     // 상태 파일에 대기가 바로 보이게 목록 갱신(상태 쓰기) 전에 넣는다(그림 미리보기가 켜져 있을 때만).
@@ -260,7 +260,9 @@ fn timeline_worker(rx: std::sync::mpsc::Receiver<TimelineMsg>) {
                     }
                     if let Some(t) = tl.as_mut() {
                         t.mtime_only = mtime_only;
-                        let _ = t.drop_other_roots(&configured);
+                        if let Some(configured) = &configured {
+                            let _ = t.drop_other_roots(configured);
+                        }
                         let count = t.count();
                         app().timeline_files.store(count, Ordering::Relaxed);
                     }
@@ -326,11 +328,18 @@ pub fn scan_timeline_root(root: &str) {
 /// 화면캡처 폴더 감시 태그 시작값(타임머신 폴더는 1부터).
 const CAPTURE_TAG: u32 = 1_000_000;
 
+/// 타임머신 색인 정리의 기준. 기록을 멈춘 동안에는 조사 폴더 목록도 믿지 않아 지우지 않는다(None).
+/// 감시 자체는 일시정지·제외 설정의 대상이 아니어서 계속한다.
+fn prunable_roots(settings: &Settings) -> Option<Vec<String>> {
+    (!settings.halted).then(|| settings.timeline_roots.clone())
+}
+
 /// 설정에 맞춰 폴더 감시(스크린샷·타임머신)를 다시 시작한다. 타임머신 폴더는 먼저 한 번 증분으로 훑는다.
 pub fn restart_watchers() {
     let settings = app().settings.lock().unwrap().clone();
     let mut roots: Vec<(String, u32, bool)> = Vec::new();
-    let plan = capture_dirs::plan(&capture_folders(), settings.watch_screenshots, settings.paused, &settings.capture_dirs_off);
+    let plan = capture_dirs::plan(&capture_folders(), settings.watch_screenshots,
+                                  settings.recording() != Recording::On, &settings.capture_dirs_off);
     let capture_roots: Vec<String> = plan.iter().map(|(c, _)| c.path.clone()).collect();
     for (i, (c, state)) in plan.iter().enumerate() {
         if *state == capture_dirs::FolderState::Watching {
@@ -350,7 +359,7 @@ pub fn restart_watchers() {
         let _ = tx.send(TimelineMsg::Reconfigure {
             generation,
             roots: timeline_roots.clone(),
-            configured: settings.timeline_roots.clone(),
+            configured: prunable_roots(&settings),
             mtime_only: settings.timeline_mtime_only,
         });
     }
@@ -469,6 +478,8 @@ pub fn write_status() {
         ("pid", (std::process::id() as i64).into()),
         ("pipe", pipe::pipe_name().into()),
         ("paused", settings.paused.into()),
+        ("recording_halted", settings.halted.into()),
+        ("halt_notice", if settings.halted { settings.notice.as_str() } else { "" }.into()),
         ("items", items.into()),
         ("total_bytes", total.into()),
         ("hotkey", settings.hotkey.as_str().into()),
@@ -495,11 +506,14 @@ pub fn capture_plan_json(plan: &[(capture_dirs::Candidate, capture_dirs::FolderS
 
 pub fn save_settings() {
     let s = app().settings.lock().unwrap().clone();
-    if let Ok(Some(copy)) = s.save(&settings_path()) {
-        let mut current = app().settings.lock().unwrap();
-        current.health = store::Health::Ok;
-        current.notice = format!("읽지 못한 설정 원본은 {copy} 이름으로 보관했습니다.");
+    if let Ok(Some(copy)) = s.persist(&settings_path()) {
+        note_copy(&mut app().settings.lock().unwrap(), &copy);
     }
+}
+
+fn note_copy(settings: &mut Settings, copy: &str) {
+    settings.health = store::Health::Ok;
+    settings.notice = format!("읽지 못한 설정 원본은 {copy} 이름으로 보관했습니다.");
 }
 
 /// 설정 바꾸기(파이프 `settings_set`·빠른 목록 설정 메뉴 공통): 범위 검사 → 저장 → 보관 한도 정리 →
@@ -510,6 +524,15 @@ pub fn update_settings(new: &json::Value) -> Settings {
         let mut s = a.settings.lock().unwrap();
         s.recover(&settings_path());
         s.apply(new);
+        if let Some(paused) = new.bool("paused") {
+            s.request_paused(paused);
+        }
+        // 설정 창이 '기록 중지' 안내를 보여 준 상태에서 사용자가 저장을 누른 경우에만 붙는 표시.
+        if s.halted && new.bool("confirm_settings") == Some(true) {
+            if let Ok(Some(copy)) = s.confirm(&settings_path()) {
+                note_copy(&mut s, &copy);
+            }
+        }
         s.clone()
     };
     if !snapshot.preview_images {
@@ -519,9 +542,9 @@ pub fn update_settings(new: &json::Value) -> Settings {
     save_settings();
     let snapshot = {
         let s = a.settings.lock().unwrap();
-        Settings { health: s.health, notice: s.notice.clone(), ..snapshot }
+        Settings { health: s.health, halted: s.halted, notice: s.notice.clone(), ..snapshot }
     };
-    let _ = a.store.lock().unwrap().enforce(&snapshot, now());
+    let _ = a.store.lock().unwrap().enforce_recording(&snapshot, now());
     refresh_recent();
     // 잠금을 모두 놓은 뒤 창 스레드의 등록 결과까지 기다린다(타이머·폴링 없음).
     unsafe { SendMessageW(main_hwnd(), WM_SETTINGS, 0, 0) };
@@ -677,6 +700,7 @@ fn worker(rx: std::sync::mpsc::Receiver<(Capture, String)>) {
             },
         };
         let settings=app().settings.lock().unwrap().clone();
+        if settings.halted { continue; }
         if (kind=="text" && !settings.capture_text) || (kind=="image" && !settings.capture_images) || (kind=="files" && !settings.capture_files) {
             continue;
         }
@@ -704,7 +728,7 @@ fn worker(rx: std::sync::mpsc::Receiver<(Capture, String)>) {
             let t = now();
             let store = app().store.lock().unwrap();
             let inserted = store.insert(kind, &data, &trimmed, &preview, &source, t).ok().map(|(id, _)| id);
-            if inserted.is_some() { let _ = store.enforce(&settings, t); }
+            if inserted.is_some() { let _ = store.enforce_recording(&settings, t); }
             drop(store);
             if let (Some(id), "image") = (inserted, kind) { prime_or_enqueue(id, dib_thumb.take()); }
             refresh_recent();
@@ -722,7 +746,7 @@ fn worker(rx: std::sync::mpsc::Receiver<(Capture, String)>) {
             let Ok((id, _)) = store.insert(kind, &data, &extra, &preview, &source, t) else {
                 continue;
             };
-            let _ = store.enforce(&settings, t);
+            let _ = store.enforce_recording(&settings, t);
             id
         };
         if kind == "image" {
@@ -777,7 +801,7 @@ fn memo_watch(mut child: std::process::Child, path: std::path::PathBuf) {
                             };
                             if let Ok((id, _)) = result {
                                 memo_id = Some(id);
-                                let _ = store.enforce(&settings, t);
+                                let _ = store.enforce_recording(&settings, t);
                                 drop(store);
                                 refresh_recent();
                             }
@@ -792,6 +816,10 @@ fn memo_watch(mut child: std::process::Child, path: std::path::PathBuf) {
 }
 
 fn notify_hotkey_failure(hwnd: HWND, text: &str, valid: bool) {
+    notify(hwnd, "퀵몽땅클립보드 단축키를 쓸 수 없습니다", &hotkey_failure_body(text, valid));
+}
+
+fn notify(hwnd: HWND, title: &str, body: &str) {
     unsafe {
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
         nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
@@ -799,8 +827,8 @@ fn notify_hotkey_failure(hwnd: HWND, text: &str, valid: bool) {
         nid.uID = 1;
         nid.uFlags = NIF_INFO;
         nid.dwInfoFlags = NIIF_WARNING;
-        for (dst, unit) in nid.szInfoTitle.iter_mut().take(63).zip("퀵몽땅클립보드 단축키를 쓸 수 없습니다".encode_utf16()) { *dst = unit; }
-        for (dst, unit) in nid.szInfo.iter_mut().take(255).zip(hotkey_failure_body(text, valid).encode_utf16()) { *dst = unit; }
+        for (dst, unit) in nid.szInfoTitle.iter_mut().take(63).zip(title.encode_utf16()) { *dst = unit; }
+        for (dst, unit) in nid.szInfo.iter_mut().take(255).zip(body.encode_utf16()) { *dst = unit; }
         Shell_NotifyIconW(NIM_MODIFY, &nid);
     }
 }
@@ -827,6 +855,47 @@ fn set_listening(hwnd: HWND, on: bool) {
         // 일시정지 중에는 알림 자체를 받지 않는다(처리 0).
         unsafe { RemoveClipboardFormatListener(hwnd) };
     }
+}
+
+fn listen_as_configured(hwnd: HWND) {
+    let state = app().settings.lock().unwrap().recording();
+    set_listening(hwnd, state == Recording::On);
+}
+
+const TIMER_RELOAD: usize = 3;
+const RELOAD_MS: u32 = 3000;
+
+/// 기록 중지에 딸린 것: 멈춘 동안에만 다시 읽기 타이머(평소에는 타이머 없음), 처음 멈출 때 알림 한 번.
+fn sync_halt(hwnd: HWND) {
+    static ANNOUNCED: AtomicBool = AtomicBool::new(false);
+    let (halted, notice) = {
+        let s = app().settings.lock().unwrap();
+        (s.halted, s.notice.clone())
+    };
+    if halted {
+        unsafe { SetTimer(hwnd, TIMER_RELOAD, RELOAD_MS, None) };
+        if !ANNOUNCED.swap(true, Ordering::Relaxed) {
+            notify(hwnd, "설정을 읽지 못해 기록을 멈췄습니다", &notice);
+        }
+    } else {
+        unsafe { KillTimer(hwnd, TIMER_RELOAD) };
+        ANNOUNCED.store(false, Ordering::Relaxed);
+    }
+}
+
+/// 멈춘 설정을 다시 읽는다. 상태나 안내가 바뀌었으면 true(창·감시를 다시 맞춰야 한다).
+fn reload_halted_settings() -> bool {
+    let (keep_pause, changed) = {
+        let mut s = app().settings.lock().unwrap();
+        let before = s.notice.clone();
+        let requested = s.pause_requested;
+        let resumed = s.recover(&settings_path());
+        (resumed && requested, resumed || s.notice != before)
+    };
+    if keep_pause {
+        save_settings(); // 멈춘 동안 고른 일시정지를 파일에도 남긴다(그 밖에는 파일을 쓰지 않는다).
+    }
+    changed
 }
 
 /// 32×32 트레이 아이콘(파란 사각형에 흰 K, 일시정지면 회색)을 코드로 그린다 — 리소스 파일 없이.
@@ -873,7 +942,8 @@ fn make_icon(paused: bool) -> HICON {
 }
 
 fn tray(hwnd: HWND, op: u32) {
-    let paused = app().settings.lock().unwrap().paused;
+    let state = app().settings.lock().unwrap().recording();
+    let paused = state == Recording::Paused;
     let count = app().recent.lock().unwrap().len();
     unsafe {
         let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
@@ -882,7 +952,7 @@ fn tray(hwnd: HWND, op: u32) {
         nid.uID = 1;
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
-        nid.hIcon = make_icon(paused);
+        nid.hIcon = make_icon(state != Recording::On);
         let tip = if paused {
             if app().hotkey_ok.load(Ordering::Relaxed) { "퀵몽땅클립보드 — 일시정지".to_string() } else { "퀵몽땅클립보드 — 일시정지 · 단축키 사용 불가".to_string() }
         } else {
@@ -890,8 +960,13 @@ fn tray(hwnd: HWND, op: u32) {
             let hotkey = if app().hotkey_ok.load(Ordering::Relaxed) { hotkey.as_str() } else { "단축키 사용 불가" };
             format!("퀵몽땅클립보드 — 기록 중 ({count}개) · {hotkey}")
         };
-        let tip = if app().settings.lock().unwrap().health == store::Health::Ok { tip }
-                  else { format!("{tip} · 설정 파일 확인 필요") };
+        let tip = if state == Recording::Halted {
+            "퀵몽땅클립보드 — 설정을 읽지 못해 기록을 멈췄습니다 · 오른쪽 클릭 → 해결 방법".to_string()
+        } else if app().settings.lock().unwrap().health == store::Health::Ok {
+            tip
+        } else {
+            format!("{tip} · 설정 파일 확인 필요")
+        };
         for (i, u) in tip.encode_utf16().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = u;
         }
@@ -903,9 +978,16 @@ fn tray(hwnd: HWND, op: u32) {
 }
 
 fn tray_menu(hwnd: HWND) {
-    let paused = app().settings.lock().unwrap().paused;
+    let (paused, halted) = {
+        let s = app().settings.lock().unwrap();
+        (s.paused, s.halted)
+    };
     unsafe {
         let menu = CreatePopupMenu();
+        if halted {
+            AppendMenuW(menu, MF_STRING, 5, wide("설정을 읽지 못해 기록 중지 — 해결 방법(설정 창)").as_ptr());
+            AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        }
         AppendMenuW(menu, MF_STRING, 1, wide("퀵몽땅클립보드 열기").as_ptr());
         AppendMenuW(menu, MF_STRING, 2, wide(if paused { "다시 기록" } else { "일시정지" }).as_ptr());
         AppendMenuW(menu, MF_STRING, 3, wide("모두 지우기(고정 제외)").as_ptr());
@@ -927,6 +1009,7 @@ fn tray_menu(hwnd: HWND) {
             4 => {
                 DestroyWindow(hwnd);
             }
+            5 => settings_window::request_open(),
             _ => {}
         }
     }
@@ -940,11 +1023,12 @@ pub fn set_paused(hwnd: HWND, paused: bool) {
     {
         let mut s = app().settings.lock().unwrap();
         s.recover(&settings_path());
-        s.paused = paused;
+        s.request_paused(paused);
     }
     save_settings();
-    set_listening(hwnd, !paused);
+    listen_as_configured(hwnd);
     tray(hwnd, NIM_MODIFY);
+    sync_halt(hwnd);
     restart_watchers();
     write_status();
 }
@@ -987,7 +1071,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_TIMER if wp == TIMER_READ => {
                 KillTimer(hwnd, TIMER_READ);
                 let a = app();
-                if a.settings.lock().unwrap().paused
+                if a.settings.lock().unwrap().recording() != Recording::On
                     || GetClipboardSequenceNumber() == a.self_seq.load(Ordering::Relaxed)
                 {
                     return 0;
@@ -1001,6 +1085,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if let Some(capture) = clip::read(hwnd, max) {
                         let _ = a.tx.lock().unwrap().send((capture, source));
                     }
+                }
+                0
+            }
+            WM_TIMER if wp == TIMER_RELOAD => {
+                if reload_halted_settings() {
+                    PostMessageW(hwnd, WM_SETTINGS, 0, 0);
                 }
                 0
             }
@@ -1047,16 +1137,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 register_hotkey(hwnd);
                 refresh_theme(true);
                 popup::apply_settings();
-                let (paused, preview_images) = {
-                    let s = app().settings.lock().unwrap();
-                    (s.paused, s.preview_images)
-                };
+                let preview_images = app().settings.lock().unwrap().preview_images;
                 if !preview_images {
                     prewarm::clear();
                     preview::hide();
                 }
-                set_listening(hwnd, !paused);
+                listen_as_configured(hwnd);
                 tray(hwnd, NIM_MODIFY);
+                sync_halt(hwnd);
                 restart_watchers();
                 write_status();
                 0
@@ -1269,9 +1357,9 @@ fn main() {
         }
         tray(hwnd, NIM_ADD);
         register_hotkey(hwnd);
-        let paused = app().settings.lock().unwrap().paused;
-        set_listening(hwnd, !paused);
+        listen_as_configured(hwnd);
         tray(hwnd, NIM_MODIFY);
+        sync_halt(hwnd);
         restart_watchers();
         write_status();
         pipe::start();
@@ -1736,5 +1824,108 @@ mod tests {
         let new_msg_gen = 2u64;
         assert!(old_msg_gen < current_gen);
         assert!(!(new_msg_gen < current_gen));
+    }
+}
+
+/// KAGPAUSE1: 설정을 믿을 수 없으면 어떤 경로로도 기록하지 않는다. 합성 자료만 쓰고 클립보드·레지스트리는 건드리지 않는다.
+#[cfg(test)]
+mod halt_wiring_tests {
+    use super::*;
+    use crate::json::Value;
+
+    #[test]
+    fn unreadable_privacy_settings_record_nothing_delete_nothing_and_keep_the_file() {
+        let dir = std::env::temp_dir().join(format!("kagent-halt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_text = dir.to_string_lossy().into_owned();
+        // 제외 앱 목록만 깨진 설정. 보관 한도(10개)는 읽힌다.
+        let original = br#"{"excluded_apps":"secret.exe","max_items":10,"policy_rev":1}"#;
+        let settings_file = dir.join("settings.json");
+        std::fs::write(&settings_file, original).unwrap();
+        let store = Store::open(&format!("{dir_text}\\clip.db")).unwrap();
+        for i in 0..12 {
+            store.insert("text", format!("old {i}").as_bytes(), &[], "old", "", now()).unwrap();
+        }
+        let (tx, _rx) = channel();
+        assert!(APP.set(App {
+            dir: dir_text,
+            store: Mutex::new(store),
+            settings: Mutex::new(Settings::load(&settings_file.to_string_lossy())),
+            recent: Mutex::new(Vec::new()),
+            recent_error: Mutex::new(String::new()),
+            tx: Mutex::new(tx),
+            self_seq: AtomicU32::new(0),
+            hwnd: AtomicIsize::new(0),
+            hotkey_ok: AtomicBool::new(false),
+            listening: AtomicBool::new(false),
+            last_clip_image: AtomicU64::new(0),
+            image_dedupe: Mutex::new(std::collections::VecDeque::new()),
+            timeline: Mutex::new(None),
+            capture_plan: Mutex::new(Vec::new()),
+            scan_pending: Mutex::new(HashSet::new()),
+            timeline_generation: AtomicU64::new(0),
+            timeline_files: AtomicI64::new(0),
+            timeline_tx: Mutex::new(None),
+        }).is_ok());
+        let count = || app().store.lock().unwrap().count().unwrap();
+        let mut failures = Vec::new();
+        let mut check = |ok: bool, what: &str| if !ok { failures.push(what.to_string()) };
+
+        // 클립보드에서 이미 읽어 대기열에 든 글·파일(클립보드 자체는 열지 않는다).
+        let (send, receive) = channel();
+        send.send((Capture::Text("secret".into(), Vec::new(), Vec::new()), "secret.exe".into())).unwrap();
+        send.send((Capture::Files(vec![r"C:\synthetic\a.txt".into()]), "secret.exe".into())).unwrap();
+        drop(send);
+        worker(receive);
+        check(count() == 12, &format!("작업 스레드가 기록·정리함: {}", count()));
+
+        let shot = dir.join("shot.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nsynthetic\x00\x00\x00\x00IEND\xaeB`\x82").unwrap();
+        let before = count();
+        record_capture(&shot.to_string_lossy());
+        check(count() == before, "화면캡처 파일을 기록함");
+
+        let before = count();
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "add_text".into()), ("text", "memo".into())]));
+        check(reply.bool("ok") == Some(false), "add_text 를 받아들임");
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "add_files".into()),
+            ("paths", Value::Arr(vec!["https://example.com/page".into()]))]));
+        check(reply.bool("ok") == Some(false), "add_files 를 받아들임");
+        check(count() == before, "파이프 추가가 기록·정리함");
+
+        // 앱이 보내는 자동 설정(타임머신 폴더 동기화)이 깨진 파일을 덮으면 다음 실행에 기록이 되살아난다.
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "settings_set".into()),
+            ("settings", Value::obj(vec![("timeline_roots", Value::Arr(Vec::new()))]))]));
+        check(std::fs::read(&settings_file).unwrap() == original, "settings_set 이 설정 파일을 덮어씀");
+        check(reply.bool("recording_halted") == Some(true), "settings_set 응답에 멈춤 표시 없음");
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "settings_get".into())]));
+        check(reply.str("settings_notice").is_some_and(|n| n.contains("설정을 읽지 못해 기록을 멈췄습니다")), "안내 문구 없음");
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "status".into())]));
+        check(reply.bool("recording_halted") == Some(true), "status 에 멈춤 표시 없음");
+        write_status();
+        let status = std::fs::read_to_string(dir.join("status.json")).unwrap();
+        check(status.contains("\"recording_halted\":true"), "status.json 에 멈춤 표시 없음");
+
+        // 타임라인 색인 정리도 하지 않는다.
+        check(prunable_roots(&app().settings.lock().unwrap()).is_none(), "멈춘 동안 타임라인 색인을 정리함");
+
+        // 확인 표시 없는 설정 변경은 파일도 상태도 바꾸지 않는다.
+        update_settings(&Value::obj(vec![("preview_images", false.into())]));
+        check(std::fs::read(&settings_file).unwrap() == original, "확인 없이 파일을 씀");
+
+        // 설정 창에서 사용자가 확인하고 저장하면 다시 기록한다.
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "settings_set".into()), ("settings",
+            Value::obj(vec![("excluded_apps", Value::Arr(vec!["secret.exe".into()])), ("max_items", 100i64.into()),
+                            ("confirm_settings", true.into())]))]));
+        check(reply.bool("recording_halted") == Some(false), "확인 저장 뒤에도 멈춤");
+        check(Settings::load(&settings_file.to_string_lossy()).recording() == Recording::On, "저장한 파일이 정상이 아님");
+        check(prunable_roots(&app().settings.lock().unwrap()).is_some(), "재개 뒤 타임라인 정리 기준 없음");
+        let before = count();
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "add_text".into()), ("text", "after".into())]));
+        check(reply.bool("ok") == Some(true) && count() == before + 1, "재개 뒤 기록하지 않음");
+
+        assert!(failures.is_empty(), "{failures:#?}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

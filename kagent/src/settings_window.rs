@@ -47,6 +47,18 @@ const FOLDER_ADD: i32 = 1049;
 const FOLDER_DEL: i32 = 1050;
 const STATUS: i32 = 1030;
 static SHOWN_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 창을 '기록 중지' 안내와 함께 열었다. 이때의 저장만 사용자의 확인으로 친다.
+static SHOWN_HALTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 상태 줄(두 줄)에 들어가는 길이의 안내.
+fn status_notice(s: &Settings) -> &str {
+    if !s.halted {
+        &s.notice
+    } else if s.health == Health::Unread {
+        "설정을 읽지 못해 기록을 멈췄습니다. settings.json 을 연 프로그램을 닫고 창을 다시 여세요."
+    } else {
+        "설정을 읽지 못해 기록을 멈췄습니다. 값(제외 앱·보관 한도)을 확인해 저장하면 다시 기록합니다."
+    }
+}
 fn copy_notice(copy: Option<String>) -> String {
     copy.map(|name| format!("설정을 저장했습니다. 읽지 못한 원본은 {name} 이름으로 보관했습니다.")).unwrap_or_default()
 }
@@ -104,10 +116,11 @@ fn load() -> Settings {
     Settings::load(&format!("{}\\settings.json", data_dir()))
 }
 /// 저장하고, 손상된 원본의 사본을 남겼으면 그 이름을 돌려준다.
-fn save(s: &Settings) -> Result<Option<String>, String> {
+fn save(s: &mut Settings, confirm: bool) -> Result<Option<String>, String> {
     let d = data_dir();
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    s.save(&format!("{d}\\settings.json"))
+    let path = format!("{d}\\settings.json");
+    if confirm { s.confirm(&path) } else { s.persist(&path) }
         .map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))
 }
 pub fn open(capture: bool, dark: bool) {
@@ -271,6 +284,7 @@ unsafe fn build(h: HWND) {
         load()
     };
     SHOWN_UNREAD.store(s.health == Health::Unread, Ordering::Relaxed);
+    SHOWN_HALTED.store(s.halted, Ordering::Relaxed);
     unsafe {
         child(
             h,
@@ -397,11 +411,11 @@ unsafe fn build(h: HWND) {
             STATUS,
             "STATIC",
             if s.notice.is_empty() { "실행 중이면 저장 즉시 적용하고, 꺼져 있으면 다음 시작부터 적용합니다." }
-            else { &s.notice },
+            else { status_notice(&s) },
             28,
             1066,
             610,
-            28,
+            36,
             0,
         );
         child(
@@ -492,6 +506,10 @@ fn persist(h: HWND) {
     let mut fields = match p { crate::json::Value::Obj(v) => v, _ => unreachable!() };
     fields.push(("excluded_apps".into(), crate::json::Value::Arr(apps.iter().map(|x|x.as_str().into()).collect())));
     fields.push(("capture_dirs_off".into(), crate::json::Value::Arr(folders.iter().map(|x|x.as_str().into()).collect())));
+    let confirm = SHOWN_HALTED.load(Ordering::Relaxed);
+    if confirm {
+        fields.push(("confirm_settings".into(), true.into()));
+    }
     let p=crate::json::Value::Obj(fields);
     s.apply(&p);
     let autostart_result = crate::set_autostart(get(AUTOSTART));
@@ -503,7 +521,7 @@ fn persist(h: HWND) {
     let result = if LIVE.load(Ordering::Relaxed) {
         let applied = crate::update_settings(&p);
         notice = applied.notice.clone();
-        if applied.health == Health::Unread { Err(applied.notice) } else { Ok(()) }
+        if applied.health == Health::Unread || applied.halted { Err(applied.notice) } else { Ok(()) }
     } else if let Some(pipe) = external_pipe {
         let request = crate::json::Value::obj(vec![
             ("cmd", "settings_set".into()), ("settings", p.clone()),
@@ -515,10 +533,10 @@ fn persist(h: HWND) {
                 notice = reply.str("settings_notice").unwrap_or_default().to_string();
                 Ok(())
             }
-            _ => save(&s).map(|copy| notice = copy_notice(copy)),
+            _ => save(&mut s, confirm).map(|copy| notice = copy_notice(copy)),
         }
     } else {
-        save(&s).map(|copy| notice = copy_notice(copy))
+        save(&mut s, confirm).map(|copy| notice = copy_notice(copy))
     };
     let hotkey_conflict = external_hotkey_conflict || (LIVE.load(Ordering::Relaxed)
         && !crate::app().hotkey_ok.load(std::sync::atomic::Ordering::Relaxed));

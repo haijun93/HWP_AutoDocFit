@@ -32,6 +32,32 @@ void main() {
     });
   }
 
+  for (final halted in [true, false]) {
+    testWidgets('설정을 못 읽어 멈춘 상태 ${halted ? "표시" : "아님"}', (tester) async {
+      tester.view.physicalSize = const Size(1200, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      const notice = '설정을 읽지 못해 기록을 멈췄습니다. settings.json 을 고치거나 지우세요.';
+      Future<Object?> api(String method, List<Object?> args) async {
+        if (method == 'window_control') return {'ok': true, 'maximized': false};
+        if (args.first == 'status') {
+          return {'ok': true, 'running': true, 'status': {'recording_halted': halted, 'items': 3}};
+        }
+        if (args.first == 'list') return {'ok': true, 'items': []};
+        if (args.first == 'settings_get') {
+          return {'ok': true, 'settings': {}, 'recording_halted': halted, 'settings_notice': halted ? notice : ''};
+        }
+        return {'ok': true};
+      }
+
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: KClipPanel(api: api))));
+      await tester.pumpAndSettle();
+      expect(find.text('기록 멈춤'), halted ? findsOneWidget : findsNothing);
+      expect(find.textContaining('기록 중 ·'), halted ? findsNothing : findsOneWidget);
+      expect(find.text(notice), halted ? findsOneWidget : findsNothing);
+    });
+  }
+
   testWidgets('설정 창 방식 기본 대화상자와 Windows 창 선택을 저장하고 연다', (tester) async {
     tester.view.physicalSize = const Size(1200, 1000);
     tester.view.devicePixelRatio = 1;
