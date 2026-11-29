@@ -30,6 +30,9 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                 ' ㅇ ...', '   - ...', '□ ...'처럼 독립 구조 항목은 새 세트로 본다.
             """
             from docfit_core.continuation import is_continuation
+            scheme = globals().get('활성_항목기호_체계')
+            if scheme and scheme.official_indent(text) is not None:
+                return False   # 들여 쓴 '가. 라벨:'도 독립 번호 항목이다.
             return is_continuation(상위_들여쓰기, text)
         return bind_function(세트문장_후속문단인가, _docfit_namespace)
     if _docfit_symbol == '세트문장_끝위치_찾기':

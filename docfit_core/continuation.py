@@ -1,5 +1,5 @@
 """Shared recognition and geometry for paragraphs continuing a labelled item."""
-from functools import lru_cache
+from functools import lru_cache, partial
 import copy
 import os
 import re
@@ -8,6 +8,7 @@ from pathlib import Path
 from defusedxml import ElementTree as ET
 
 from .batch_format import ParagraphStyle, StylePool, plain_text, tag, _serialize
+from .font_widths import FIXED_SPACE_EM, CharStyle, LangFont, hangul_char_width
 from .fidelity.package import PackageSnapshot, build_package
 from .hwpx import validate_hwpx
 from .marker_scheme import BLACK_CIRCLED, classify_marker
@@ -96,8 +97,28 @@ def _font(face):
     return None
 
 
-def text_width(text, shape, fonts):
-    """Use the installed Hangul font's glyph advances, including ratio/spacing."""
+def _slot_value(shape, name, language, default):
+    return next((int(x.get(language, str(default))) for x in shape if tag(x) == name), default)
+
+
+def _space_width(shape):
+    """보통 빈칸 폭. 한/글은 글꼴의 빈칸 폭이 아니라 0.5em(장평·상대 크기는 한글 칸, 자간은 영문 칸)이다."""
+    slot = LangFont('', ratio=_slot_value(shape, 'ratio', 'hangul', 100),
+                    spacing=_slot_value(shape, 'spacing', 'latin', 0),
+                    rel_size=_slot_value(shape, 'relSz', 'hangul', 100))
+    return hangul_char_width(' ', FIXED_SPACE_EM, CharStyle(int(shape.get('height', '1300')), {}), slot)
+
+
+def text_width(text, shape, fonts, *, fixed_space=True):
+    """Use the installed Hangul font's glyph advances, including ratio/spacing.
+
+    '글꼴에 어울리는 빈칸'(useFontSpace)이 꺼진 보통 빈칸은 한/글의 고정 폭으로 잰다.
+    ``fixed_space=False``는 글꼴의 빈칸 폭을 쓰는 예전 계산이다('라벨: ①' 배치 전용).
+    """
+    spaces = 0
+    if fixed_space and shape.get('useFontSpace', '0') not in ('1', 'true') and ' ' in text:
+        spaces = text.count(' ') * _space_width(shape)
+        text = text.replace(' ', '')
     height = int(shape.get('height', '1300'))
     ref = next((x for x in shape if tag(x) == 'fontRef'), None)
     face = fonts.get(ref.get('hangul')) if ref is not None else None
@@ -106,8 +127,8 @@ def text_width(text, shape, fonts):
     spacing = next((int(x.get('hangul', '0')) for x in shape if tag(x) == 'spacing'), 0)
     if font is None:
         # CI/헤드리스 환경 등 글꼴 미설치 환경 대비 폭 추정(전각 1.0, 반각 0.5)
-        return sum(round(height * ratio / 100) if ord(ch) > 0x7F else round(height * 0.5 * ratio / 100) for ch in text) + round(len(text) * height * spacing / 100)
-    return round(font.getlength(text) * height / 1000 * ratio / 100 + len(text) * height * spacing / 100)
+        return spaces + sum(round(height * ratio / 100) if ord(ch) > 0x7F else round(height * 0.5 * ratio / 100) for ch in text) + round(len(text) * height * spacing / 100)
+    return spaces + round(font.getlength(text) * height / 1000 * ratio / 100 + len(text) * height * spacing / 100)
 
 
 def geometry(anchor, body):
@@ -207,8 +228,11 @@ def _copy_roles(paragraph, text, body_id, paren_id, prototype):
 
 
 def align_sections(header, sections, *, source_sections=None, rules=None, measure=text_width,
-                   include_plain=False):
-    """Align only direct body paragraphs; controls, pages, lists and profiles are boundaries."""
+                   include_plain=False, independent=None):
+    """Align only direct body paragraphs; controls, pages, lists and profiles are boundaries.
+
+    ``independent(text)``이 참인 문단(공문 번호 항목)은 앞 항목의 연속 줄로 당기지 않는다.
+    """
     rules = rules or {}
     pool = StylePool(header)
     chars = pool.sources['charProperties']
@@ -244,9 +268,14 @@ def align_sections(header, sections, *, source_sections=None, rules=None, measur
             if inline:
                 family, start, body = inline
                 ids = _chars(p)
+                width = measure
+                if marker is not None and measure is text_width:
+                    # '라벨: ①' 배치는 '②'의 첫 줄(= 왼쪽 여백)을 '① ' 뒤에 둔다. 빈칸 폭만 바로잡으면 '②'가 '①'보다
+                    # '① ' 폭만큼 오른쪽으로 더 가므로(FIXDOC1 PDF 실측), 배치를 정하기 전까지 예전 계산을 유지한다.
+                    width = partial(text_width, fixed_space=False)
                 try:
-                    anchor = sum(measure(text[i], chars[ids[i]], fonts) for i in range(start))
-                    end = anchor + sum(measure(text[i], chars[ids[i]], fonts) for i in range(start, body))
+                    anchor = sum(width(text[i], chars[ids[i]], fonts) for i in range(start))
+                    end = anchor + sum(width(text[i], chars[ids[i]], fonts) for i in range(start, body))
                 except (ValueError, OSError):
                     state = None
                     continue
@@ -267,7 +296,8 @@ def align_sections(header, sections, *, source_sections=None, rules=None, measur
             is_plain = (include_plain and marker is None and not is_supplement(text)
                         and state and state[0] is None and
                         is_continuation(state[6], original))
-            if state and ((family is not None and family == state[0]) or is_plain):
+            if (state and not (independent and independent(text))
+                    and ((family is not None and family == state[0]) or is_plain)):
                 _, anchor, end, parent, body_id, paren_id, _ = state
                 cleaned = text.lstrip(' \t')
                 proto = next(x for x in parent if tag(x) == 'run')
@@ -298,7 +328,7 @@ def align_sections(header, sections, *, source_sections=None, rules=None, measur
     return changed
 
 
-def align_hwpx(source, target, *, original=None, rules=None, include_plain=False):
+def align_hwpx(source, target, *, original=None, rules=None, include_plain=False, independent=None):
     snapshot = PackageSnapshot.load(source)
     metadata = validate_hwpx(source)
     header = ET.fromstring(snapshot.read('Contents/header.xml'))
@@ -306,7 +336,7 @@ def align_hwpx(source, target, *, original=None, rules=None, include_plain=False
     old = PackageSnapshot.load(original) if original else snapshot
     old_sections = {n: ET.fromstring(old.read(n)) for n in metadata['section_names']}
     changed = align_sections(header, sections, source_sections=old_sections, rules=rules,
-                             include_plain=include_plain)
+                             include_plain=include_plain, independent=independent)
     if changed:
         replacements = {n: _serialize(s, snapshot.read(n)) for n, s in sections.items()}
         replacements['Contents/header.xml'] = _serialize(header, snapshot.read('Contents/header.xml'))
@@ -315,12 +345,12 @@ def align_hwpx(source, target, *, original=None, rules=None, include_plain=False
     return changed
 
 
-def align_hwpx_in_place(path, *, original=None, rules=None):
+def align_hwpx_in_place(path, *, original=None, rules=None, independent=None):
     """Run align_hwpx on an already formatted file; replace it only after validation."""
     path = Path(path)
     temp = path.with_name(path.name + '.continuation.tmp')
     try:
-        changed = align_hwpx(path, temp, original=original, rules=rules)
+        changed = align_hwpx(path, temp, original=original, rules=rules, independent=independent)
         if changed:
             os.replace(temp, path)
         return changed
