@@ -6,6 +6,11 @@
 //! - `"…"`: 따옴표 안을 한 낱말로. `-낱말`·`!낱말`: 그 낱말이 이름에 없어야 한다.
 //! - `ext:hwp;pdf`: 확장자 중 하나. `path:낱말`: 조상 폴더 이름 중 하나가 그 낱말을 품음. `a\b`: `a`는 경로 조건, `b`는 이름 낱말.
 //! - `file:`·`folder:`(`dir:`): 종류.
+//! - 기호 낱말(SYMQUERY1): 비교형에서 모두 지워지는 낱말(`(`·`_`·`★`)은 그 글자가 **이름에 그대로 든 것**만
+//!   찾는다(대소문자 무시, NFC). 다른 조건과 AND. `-(`·`!★`는 그 글자가 든 이름을 빼고, `path:(`·`(\b`는 그 글자가 든
+//!   조상 폴더를 요구한다. `-`·`!` 하나만 있는 낱말은 다른 이름 낱말·제외 낱말이 있으면 입력 중인 연산자로 보고
+//!   무시한다. 공백·보이지 않는 문자만 있는 낱말과 구분자(`;`·`\`·`/`)만 입력한 것은 조건이 아니다.
+//!   `ext:` 값은 전과 같다(글자·숫자가 없는 값은 버림). 일치 순위는 일반 낱말만으로 매긴다.
 //! - Q-F3(사용자 결정 2026-11-14): 구분 기호를 빼고 비교하는 넓은 일치는 그대로 두고, 관련도 순에서는 입력한 글자
 //!   그대로(대소문자만 무시) 이름에 들어 있는 항목을 앞에 둔다("예산_집행" → `예산_집행.hwp`가 `예산집행.hwp`보다 앞).
 //! - Q-F2: 크기 순(큰 것 먼저)·날짜 순(최근 먼저). 모르는 값(폴더 크기, MFT 열거 원천)은 맨 뒤.
@@ -26,7 +31,7 @@ pub enum Kind {
     Dir,
 }
 
-/// 해석한 질의(모든 낱말은 비교형 바이트).
+/// 해석한 질의(낱말은 비교형 바이트, `*symbols`는 NFC·소문자로 맞춘 원래 글자).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Query {
     /// 이름에 모두 들어 있어야 하는 낱말(입력 순서).
@@ -40,6 +45,12 @@ pub struct Query {
     pub kind: Kind,
     /// 글자 그대로 비교할 낱말(소문자). 비교형과 다른 낱말만(구분 기호 등이 있어 넓은 일치와 결과가 갈릴 때).
     pub literal: Vec<String>,
+    /// 이름에 글자 그대로 모두 들어 있어야 하는 기호 낱말.
+    pub symbols: Vec<String>,
+    /// 이름에 글자 그대로 없어야 하는 기호 낱말.
+    pub not_symbols: Vec<String>,
+    /// 조상 폴더 이름에 글자 그대로 들어 있어야 하는 기호 낱말(각각 어떤 조상이든).
+    pub path_symbols: Vec<String>,
 }
 
 impl Query {
@@ -48,6 +59,9 @@ impl Query {
             && self.not.is_empty()
             && self.exts.is_empty()
             && self.path.is_empty()
+            && self.symbols.is_empty()
+            && self.not_symbols.is_empty()
+            && self.path_symbols.is_empty()
             && self.kind == Kind::Any
     }
 }
@@ -87,9 +101,36 @@ fn strip_prefix_ci<'a>(s: &'a str, p: &str) -> Option<&'a str> {
     }
 }
 
+/// 글자 그대로 비교하는 꼴: NFC → 소문자.
+fn literal_form(s: &str) -> String {
+    kfind_core::nfc(s).to_lowercase()
+}
+
+/// 비교형이 빈 낱말을 기호 낱말로. 공백·제어 문자·폭 없는 문자뿐이면 조건이 아니다.
+fn symbol(s: &str) -> Option<String> {
+    let blank = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
+    };
+    (!s.chars().all(blank)).then(|| literal_form(s))
+}
+
+/// 경로 조건 한 칸. `.`·`..`·`?`(`\\?\` 머리)는 경로 표기라 조건이 아니다.
+fn push_path(q: &mut Query, part: &str) {
+    let f = fold_b(part);
+    if !f.is_empty() {
+        q.path.push(f);
+    } else if !matches!(part, "." | ".." | "?") {
+        q.path_symbols.extend(symbol(part));
+    }
+}
+
 /// 질의 글 → `Query`.
 pub fn parse(text: &str) -> Query {
     let mut q = Query::default();
+    // `-`·`!` 하나짜리 낱말은 다 읽은 뒤에 정한다.
+    let mut lone = Vec::new();
     for t in tokenize(text) {
         if let Some(r) = strip_prefix_ci(&t, "ext:") {
             for e in r.split([';', ',', '|']) {
@@ -102,10 +143,7 @@ pub fn parse(text: &str) -> Query {
         }
         if let Some(r) = strip_prefix_ci(&t, "path:") {
             for c in r.split(['\\', '/']) {
-                let f = fold_b(c);
-                if !f.is_empty() {
-                    q.path.push(f);
-                }
+                push_path(&mut q, c);
             }
             continue;
         }
@@ -121,21 +159,26 @@ pub fn parse(text: &str) -> Query {
             let f = fold_b(&t[1..]);
             if !f.is_empty() {
                 q.not.push(f);
+            } else {
+                q.not_symbols.extend(symbol(&t[1..]));
             }
+            continue;
+        }
+        if t == "-" || t == "!" {
+            lone.push(t);
             continue;
         }
         if t.contains(['\\', '/']) {
             let parts: Vec<&str> = t.split(['\\', '/']).collect();
             let (last, dirs) = parts.split_last().unwrap();
             for d in dirs {
-                let f = fold_b(d);
-                if !f.is_empty() {
-                    q.path.push(f);
-                }
+                push_path(&mut q, d);
             }
             let f = fold_b(last);
             if !f.is_empty() {
                 q.words.push(f);
+            } else {
+                q.symbols.extend(symbol(last));
             }
             continue;
         }
@@ -146,7 +189,12 @@ pub fn parse(text: &str) -> Query {
                 q.literal.push(raw);
             }
             q.words.push(f);
+        } else {
+            q.symbols.extend(symbol(&t));
         }
+    }
+    if q.words.is_empty() && q.not.is_empty() && q.symbols.is_empty() && q.not_symbols.is_empty() {
+        q.symbols = lone;
     }
     q
 }
@@ -334,15 +382,103 @@ fn in_ranges(r: &Ranges, i: u32) -> bool {
     k > 0 && i < r[k - 1].1
 }
 
+// ───────────── 기호 낱말 ─────────────
+
+/// 원래 이름의 바이트를 바로 찾은 결과가 "NFC·소문자 이름에 들어 있다"와 어떤 관계인가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Raw {
+    /// 같다. 이름을 정규화하지 않는다.
+    Exact,
+    /// 바이트에 없으면 없다. 있으면 NFC 로 다시 확인한다(`<`·`=`·`>`·`←`·`→`·`↔`는 결합 문자와 합쳐진다).
+    Superset,
+    /// 바이트로는 알 수 없다(정규화·소문자화가 그 글자를 만들 수 있음).
+    Unknown,
+}
+
+fn raw_rule(w: &str) -> Raw {
+    // NFC 가 다른 글자에서 만들어 내지 않는 글자만(`;`·`` ` ``·`·`·`〈`·`〉`는 만들어 낼 수 있어 뺀다).
+    // 유니코드 전수로 확인한 범위다(SYMQUERY1).
+    let stable = |c: char| match c {
+        ';' | '`' => false,
+        _ => {
+            c.is_ascii()
+                || matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}' | '\u{2190}'..='\u{2199}'
+                    | '\u{2460}'..='\u{27bf}' | '\u{3001}'..='\u{3003}' | '\u{300a}'..='\u{3011}'
+                    | '\u{3200}'..='\u{33ff}' | '\u{ff01}'..='\u{ff5e}')
+        }
+    };
+    if w.to_uppercase() != w || !w.chars().all(stable) {
+        Raw::Unknown
+    } else if w.contains(['<', '=', '>', '←', '→', '↔']) {
+        Raw::Superset
+    } else {
+        Raw::Exact
+    }
+}
+
+/// 원래 이름에서 글자 그대로 찾는 기호 낱말(비교형 버퍼에는 기호가 없다).
+struct Symbol<'q> {
+    finder: Finder<'q>,
+    raw: Raw,
+    /// 대소문자가 있는 기호(Ⓐ 등). 이름도 소문자로 바꿔 찾는다.
+    cased: bool,
+}
+
+impl<'q> Symbol<'q> {
+    fn new(w: &'q str) -> Symbol<'q> {
+        Symbol { finder: Finder::new(w.as_bytes()), raw: raw_rule(w), cased: w.to_uppercase() != w }
+    }
+
+    fn list(words: &'q [String]) -> Vec<Symbol<'q>> {
+        words.iter().map(|w| Symbol::new(w)).collect()
+    }
+
+    #[inline]
+    fn in_name(&self, name: &str) -> bool {
+        if self.raw != Raw::Unknown {
+            let hit = self.finder.find(name.as_bytes()).is_some();
+            if !hit || self.raw == Raw::Exact {
+                return hit;
+            }
+        }
+        let name = kfind_core::nfc(name);
+        if self.cased {
+            self.finder.find(name.to_lowercase().as_bytes()).is_some()
+        } else {
+            self.finder.find(name.as_bytes()).is_some()
+        }
+    }
+}
+
+/// 이름에 기호 낱말이 든 살아 있는 기본판 폴더의 하위 구간(`path_ranges`의 기호판).
+fn symbol_path_ranges(v: &View, s: &Symbol, threads_ok: bool) -> Ranges {
+    let range = |i: u32| {
+        let fl = v.flags[i as usize];
+        (fl & flag::DIR != 0 && fl & flag::DELETED == 0 && s.in_name(v.name_of(i)))
+            .then(|| (i + 1, v.end[i as usize]))
+    };
+    let found: Ranges = if threads_ok {
+        (0..v.base_len).into_par_iter().with_min_len(4096).filter_map(range).collect()
+    } else {
+        (0..v.base_len).filter_map(range).collect()
+    };
+    normalize(found)
+}
+
 // ───────────── 실행 ─────────────
 
 struct Plan<'q> {
     primary: Option<Finder<'q>>,
+    /// 비교형 낱말이 없을 때 원래 이름 덩어리를 훑을 기호 낱말(후보만 좁히고 `accept`가 다시 확인).
+    name_primary: Option<Finder<'q>>,
     /// 등급을 매길 첫 낱말.
     first: Option<&'q [u8]>,
     others: Vec<Finder<'q>>,
     not: Vec<Finder<'q>>,
     path: Vec<Finder<'q>>,
+    symbols: Vec<Symbol<'q>>,
+    not_symbols: Vec<Symbol<'q>>,
+    path_symbols: Vec<Symbol<'q>>,
     ext_ok: Option<Vec<bool>>,
     ext_words: &'q [Vec<u8>],
     literal: &'q [String],
@@ -497,6 +633,12 @@ impl<'q> Plan<'q> {
                 }
             }
         }
+        if !self.symbols.is_empty() || !self.not_symbols.is_empty() {
+            let name = v.name_of(i);
+            if !self.symbols.iter().all(|s| s.in_name(name)) || self.not_symbols.iter().any(|s| s.in_name(name)) {
+                return false;
+            }
+        }
         if check_path && self.walk && (self.walk_all || i >= v.base_len) && !self.walk_ok(v, i) {
             return false;
         }
@@ -526,7 +668,7 @@ impl<'q> Plan<'q> {
                 }
             }
         }
-        need == 0
+        need == 0 && self.path_symbols.iter().all(|s| v.ancestors(i).any(|a| s.in_name(v.name_of(a))))
     }
 
     #[inline]
@@ -550,7 +692,12 @@ impl<'q> Plan<'q> {
     ) -> Result<Out> {
         let mut out = Out::default();
         let check_path = true;
-        let Some(fin) = &self.primary else {
+        let found = match (&self.primary, &self.name_primary) {
+            (Some(f), _) => Some((f, v.fold_off, v.fold)),
+            (None, Some(f)) => Some((f, v.name_off, v.name)),
+            (None, None) => None,
+        };
+        let Some((fin, off, pool)) = found else {
             for i in a..b {
                 if (i & 0xFFFF) == 0 && cancelled(cancel) {
                     return Err(Error::Cancelled);
@@ -561,9 +708,8 @@ impl<'q> Plan<'q> {
             }
             return Ok(out);
         };
-        let off = v.fold_off;
         let base = off[a as usize] as usize;
-        let hay = &v.fold[base..off[b as usize] as usize];
+        let hay = &pool[base..off[b as usize] as usize];
         let mut pos = 0usize;
         let mut cur = a as usize;
         let b = b as usize;
@@ -766,7 +912,8 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]]) -> Pla
         }
         Some(ok)
     };
-    let has_cond = !q.path.is_empty() || !opts.deny.is_empty();
+    let path_symbols = Symbol::list(&q.path_symbols);
+    let has_cond = !q.path.is_empty() || !path_symbols.is_empty() || !opts.deny.is_empty();
     let mut allowed: Ranges = vec![(0, v.base_len)];
     let walk_all = v.dirty && has_cond;
     if has_cond && !walk_all {
@@ -774,6 +921,9 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]]) -> Pla
         for w in &q.path {
             let r = path_ranges(v, w, multi);
             allowed = intersect(&allowed, &r);
+        }
+        for s in &path_symbols {
+            allowed = intersect(&allowed, &symbol_path_ranges(v, s, multi));
         }
         let deny: Ranges = normalize(
             opts.deny
@@ -784,12 +934,26 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]]) -> Pla
         );
         allowed = subtract(&allowed, &deny);
     }
+    // 원래 이름 덩어리에는 구분자가 없어 두 이름에 걸친 일치가 나올 수 있다(`accept`가 거른다).
+    let name_primary = if primary.is_some() {
+        None
+    } else {
+        q.symbols
+            .iter()
+            .filter(|w| raw_rule(w) != Raw::Unknown)
+            .max_by_key(|w| w.len())
+            .map(|w| Finder::new(w.as_bytes()))
+    };
     Plan {
         primary,
+        name_primary,
         first: q.words.first().map(|w| w.as_slice()),
         others,
         not: q.not.iter().map(|w| Finder::new(w.as_slice())).collect(),
         path: q.path.iter().map(|w| Finder::new(w.as_slice())).collect(),
+        symbols: Symbol::list(&q.symbols),
+        not_symbols: Symbol::list(&q.not_symbols),
+        path_symbols,
         ext_ok,
         ext_words: &q.exts,
         literal: &q.literal,
@@ -898,7 +1062,10 @@ fn refines(old: &Query, new: &Query) -> bool {
     old.kind == new.kind
         && old.exts == new.exts
         && old.path == new.path
+        && old.path_symbols == new.path_symbols
         && old.not.iter().all(|w| new.not.contains(w))
+        && old.not_symbols.iter().all(|w| new.not_symbols.contains(w))
+        && old.symbols.iter().all(|w| new.symbols.iter().any(|n| n.contains(w.as_str())))
         && old.words.iter().all(|w| {
             new.words
                 .iter()

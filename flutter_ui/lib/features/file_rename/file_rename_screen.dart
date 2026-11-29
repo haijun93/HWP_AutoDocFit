@@ -394,6 +394,7 @@ class FileRenameScreenState extends State<FileRenameScreen> {
       if (action == 'export') {
         final list = await _api.command('ruleset_list');
         if (!mounted) return;
+        if (!list.ok || list.warning != null) setState(() => _message = list.warning ?? list.message);
         final sets = ((list.raw['rulesets'] as List?) ?? const []).cast<Map>();
         final selected = await showDialog<Map>(context: context, builder: (context) => SimpleDialog(
           title: const Text('내보낼 규칙 세트'),
@@ -412,7 +413,8 @@ class FileRenameScreenState extends State<FileRenameScreen> {
       if (file == null || !mounted) return;
       final raw = await file.readAsString();
       final result = await _api.command('ruleset_import', {'json': raw});
-      if (mounted) setState(() => _message = result.ok ? '규칙 세트를 가져왔습니다.' : result.message);
+      if (!mounted) return;
+      setState(() => _message = result.ok ? ['규칙 세트를 가져왔습니다.', ?result.warning].join(' ') : result.message);
       return;
     }
     if (action == 'save') {
@@ -435,17 +437,21 @@ class FileRenameScreenState extends State<FileRenameScreen> {
       controller.dispose();
       if (name == null || name.isEmpty) return;
       final result = await _api.command('ruleset_save', {'name': name, 'rules': _rules});
-      if (mounted) setState(() => _message = result.ok ? "'$name' 저장" : result.message);
+      if (!mounted) return;
+      setState(() => _message = result.ok ? ["'$name' 저장", ?result.warning].join(' · ') : result.message);
       return;
     }
     final result = await _api.command('ruleset_list');
     if (!mounted) return;
+    if (!result.ok || result.warning != null) setState(() => _message = result.warning ?? result.message);
     final sets = ((result.raw['rulesets'] as List?) ?? const []).cast<Map>();
     final chosen = await showDialog<Map>(
       context: context,
       builder: (context) => SimpleDialog(
         title: const Text('규칙 세트 불러오기'),
         children: [
+          if (result.warning != null)
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 4), child: Text(result.warning!)),
           for (final set in sets)
             SimpleDialogOption(onPressed: () => Navigator.pop(context, set), child: Text('${set['name']}')),
         ],

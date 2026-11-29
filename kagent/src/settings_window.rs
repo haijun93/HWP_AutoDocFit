@@ -1,5 +1,5 @@
 //! ?????? ?? ?. kagent ?? ??? ?? ?? ??.
-use crate::{store::Settings, util::wide};
+use crate::{store::{Health, Settings}, util::wide};
 use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM, RECT},
@@ -46,6 +46,22 @@ const APP_DEL: i32 = 1048;
 const FOLDER_ADD: i32 = 1049;
 const FOLDER_DEL: i32 = 1050;
 const STATUS: i32 = 1030;
+static SHOWN_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 창을 '기록 중지' 안내와 함께 열었다. 이때의 저장만 사용자의 확인으로 친다.
+static SHOWN_HALTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 상태 줄(두 줄)에 들어가는 길이의 안내.
+fn status_notice(s: &Settings) -> &str {
+    if !s.halted {
+        &s.notice
+    } else if s.health == Health::Unread {
+        "설정을 읽지 못해 기록을 멈췄습니다. settings.json 을 연 프로그램을 닫고 창을 다시 여세요."
+    } else {
+        "설정을 읽지 못해 기록을 멈췄습니다. 값(제외 앱·보관 한도)을 확인해 저장하면 다시 기록합니다."
+    }
+}
+fn copy_notice(copy: Option<String>) -> String {
+    copy.map(|name| format!("설정을 저장했습니다. 읽지 못한 원본은 {name} 이름으로 보관했습니다.")).unwrap_or_default()
+}
 const DONE: u32 = WM_APP + 41;
 const ENABLE_PROGRESS: u32 = WM_APP + 43;
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -99,11 +115,13 @@ fn data_dir() -> String {
 fn load() -> Settings {
     Settings::load(&format!("{}\\settings.json", data_dir()))
 }
-fn save(s: &Settings) -> Result<(), String> {
+/// 저장하고, 손상된 원본의 사본을 남겼으면 그 이름을 돌려준다.
+fn save(s: &mut Settings, confirm: bool) -> Result<Option<String>, String> {
     let d = data_dir();
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
-    s.save(&format!("{d}\\settings.json"))
-        .map_err(|e| e.to_string())
+    let path = format!("{d}\\settings.json");
+    if confirm { s.confirm(&path) } else { s.persist(&path) }
+        .map_err(|e| format!("설정을 저장하지 못했습니다: {e}"))
 }
 pub fn open(capture: bool, dark: bool) {
     if capture {
@@ -259,10 +277,14 @@ unsafe fn combo(h: HWND, id: i32, label: &str, vals: &[i64], cur: i64, unit: &st
 }
 unsafe fn build(h: HWND) {
     let s = if LIVE.load(Ordering::Relaxed) {
-        crate::app().settings.lock().unwrap().clone()
+        let mut current = crate::app().settings.lock().unwrap();
+        current.recover(&format!("{}\\settings.json", data_dir()));
+        current.clone()
     } else {
         load()
     };
+    SHOWN_UNREAD.store(s.health == Health::Unread, Ordering::Relaxed);
+    SHOWN_HALTED.store(s.halted, Ordering::Relaxed);
     unsafe {
         child(
             h,
@@ -388,11 +410,12 @@ unsafe fn build(h: HWND) {
             h,
             STATUS,
             "STATIC",
-            "실행 중이면 저장 즉시 적용하고, 꺼져 있으면 다음 시작부터 적용합니다.",
+            if s.notice.is_empty() { "실행 중이면 저장 즉시 적용하고, 꺼져 있으면 다음 시작부터 적용합니다." }
+            else { status_notice(&s) },
             28,
             1066,
             610,
-            28,
+            36,
             0,
         );
         child(
@@ -422,6 +445,11 @@ unsafe fn build(h: HWND) {
     }
 }
 fn persist(h: HWND) {
+    // 설정을 읽지 못한 채 연 창의 값은 기본값이다. 나중에 파일이 열려도 그 값으로 덮지 않는다.
+    if SHOWN_UNREAD.load(Ordering::Relaxed) {
+        unsafe { SetWindowTextW(GetDlgItem(h,STATUS),wide("설정을 읽지 못한 채 열려 저장하지 않았습니다. 창을 닫고 다시 열어 주세요.").as_ptr()); }
+        return;
+    }
     let mut s = if LIVE.load(Ordering::Relaxed) {
         crate::app().settings.lock().unwrap().clone()
     } else {
@@ -478,6 +506,10 @@ fn persist(h: HWND) {
     let mut fields = match p { crate::json::Value::Obj(v) => v, _ => unreachable!() };
     fields.push(("excluded_apps".into(), crate::json::Value::Arr(apps.iter().map(|x|x.as_str().into()).collect())));
     fields.push(("capture_dirs_off".into(), crate::json::Value::Arr(folders.iter().map(|x|x.as_str().into()).collect())));
+    let confirm = SHOWN_HALTED.load(Ordering::Relaxed);
+    if confirm {
+        fields.push(("confirm_settings".into(), true.into()));
+    }
     let p=crate::json::Value::Obj(fields);
     s.apply(&p);
     let autostart_result = crate::set_autostart(get(AUTOSTART));
@@ -485,9 +517,11 @@ fn persist(h: HWND) {
         .find(|pair| pair[0] == "--pipe").map(|pair| pair[1].clone());
     let mut external_hotkey_conflict = false;
     let mut external_pipe_applied = false;
+    let mut notice = String::new();
     let result = if LIVE.load(Ordering::Relaxed) {
-        crate::update_settings(&p);
-        Ok(())
+        let applied = crate::update_settings(&p);
+        notice = applied.notice.clone();
+        if applied.health == Health::Unread || applied.halted { Err(applied.notice) } else { Ok(()) }
     } else if let Some(pipe) = external_pipe {
         let request = crate::json::Value::obj(vec![
             ("cmd", "settings_set".into()), ("settings", p.clone()),
@@ -496,19 +530,22 @@ fn persist(h: HWND) {
             Some(reply) if reply.bool("ok") == Some(true) => {
                 external_hotkey_conflict = reply.bool("hotkey_ok") == Some(false);
                 external_pipe_applied = true;
+                notice = reply.str("settings_notice").unwrap_or_default().to_string();
                 Ok(())
             }
-            _ => save(&s),
+            _ => save(&mut s, confirm).map(|copy| notice = copy_notice(copy)),
         }
     } else {
-        save(&s)
+        save(&mut s, confirm).map(|copy| notice = copy_notice(copy))
     };
     let hotkey_conflict = external_hotkey_conflict || (LIVE.load(Ordering::Relaxed)
         && !crate::app().hotkey_ok.load(std::sync::atomic::Ordering::Relaxed));
     let msg = result
         .err()
         .or_else(|| autostart_result.err())
-        .unwrap_or_else(|| if hotkey_conflict {
+        .unwrap_or_else(|| if !notice.is_empty() {
+            notice
+        } else if hotkey_conflict {
             "설정은 저장했지만 다른 프로그램과 단축키가 겹칩니다. 다른 조합을 지정해 주세요.".into()
         } else if LIVE.load(Ordering::Relaxed) || external_pipe_applied {
             "설정을 저장하고 실행 중인 몽땅클립보드에 적용했습니다.".into()

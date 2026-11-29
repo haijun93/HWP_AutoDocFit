@@ -32,6 +32,7 @@ class TimemachineItem {
     required this.cloud,
     required this.folder,
     this.path = '',
+    this.offline = false,
   });
 
   final int id;
@@ -43,6 +44,8 @@ class TimemachineItem {
   final double mtime, ctime, workTime;
   final Set<String> flags;
   final bool cloud;
+  // 추가 폴더(이동식·네트워크)의 연결이 끊겨 마지막으로 훑은 목록에서 온 항목.
+  final bool offline;
 
   factory TimemachineItem.fromJson(Map value) => TimemachineItem(
     id: _safeInt(value['id']) ?? 0,
@@ -57,6 +60,7 @@ class TimemachineItem {
     cloud: value['cloud'] == true,
     folder: '${value['folder'] ?? ''}',
     path: '${value['path'] ?? ''}',
+    offline: value['offline'] == true,
   );
 }
 

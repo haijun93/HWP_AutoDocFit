@@ -217,6 +217,9 @@ fn pause_label(m: u32) -> String {
 pub fn build(s: &Settings, extra: Extra) -> Vec<Entry> {
     let mut out = Vec::new();
     // 기록 상태
+    if s.halted {
+        out.push(note("설정을 읽지 못해 기록을 멈췄습니다(트레이 메뉴 → 해결 방법)"));
+    }
     if s.paused {
         let status = match extra.resume_in_min {
             Some(m) => format!("일시정지 중 · {}분 뒤 다시 기록", m.max(1)),

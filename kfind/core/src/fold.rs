@@ -2,6 +2,8 @@
 //!
 //! 비교형 = NFC → casefold → 글자·숫자만 남김. casefold와 "글자·숫자" 판정은 Rust 표준 라이브러리 대신
 //! Python `str.casefold`·`str.isalnum`에서 뽑은 고정표(`fold_table.rs`)를 쓴다(두 언어의 유니코드 표 차이를 없앰).
+use std::borrow::Cow;
+
 use crate::fold_table::{CASEFOLD, KEEP};
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
@@ -70,6 +72,15 @@ pub fn fold_into(s: &str, out: &mut String) {
         for c in s.nfc() {
             push_folded(c, out);
         }
+    }
+}
+
+/// NFC 만 맞춘다(글자는 빼지 않는다). 이미 NFC 면 빌려 준다.
+pub fn nfc(s: &str) -> Cow<'_, str> {
+    if s.is_ascii() || is_nfc_quick(s.chars()) == IsNormalized::Yes {
+        Cow::Borrowed(s)
+    } else {
+        Cow::Owned(s.nfc().collect())
     }
 }
 

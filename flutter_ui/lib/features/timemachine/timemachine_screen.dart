@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:file_selector/file_selector.dart';
+import 'extra_folders_dialog.dart';
 import 'related_documents_dialog.dart';
 import 'timemachine_api.dart';
 import 'timemachine_thumbnails.dart';
@@ -974,10 +975,22 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         ListTile(contentPadding:EdgeInsets.zero,title:const Text('쉬는 시간 기준'),subtitle:const Text('키보드·마우스 입력이 없는 시간'),
           trailing:DropdownButton<int>(key:const ValueKey('tm-idle-seconds'),value:idleSeconds,onChanged:idleIndexing?(value){if(value!=null)update(()=>idleSeconds=value);}:null,
             items:[for(final seconds in secondsChoices) DropdownMenuItem(value:seconds,child:Text(idleSecondsLabel(seconds)))])),
+        ListTile(key:const ValueKey('tm-extra-folders'),contentPadding:EdgeInsets.zero,title:const Text('추가 폴더 (이동식·네트워크)'),subtitle:const Text('파일 이름 검색에만 더합니다.'),trailing:const Icon(Icons.chevron_right),onTap:_editExtraFolders),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('저장'))],
     )));
     if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds);
+  }
+  Future<void> _editExtraFolders() async {
+    await showDialog<void>(context:context,builder:(context)=>ExtraFoldersDialog(api:_api,settings:Map<String,Object?>.from(_settings ?? {}),save:(next) async {
+      try {
+        final response=await _api.command('settings_set',next);
+        if(response['ok']!=true) return (settings:null,error:'${response['message'] ?? '설정을 저장하지 못했습니다.'}');
+        final saved=Map<String,Object?>.from(response['settings'] as Map);
+        if(mounted) setState(()=>_settings=saved);
+        return (settings:saved,error:null);
+      } catch (_) { return (settings:null,error:'설정을 저장하지 못했습니다. 앱 연결을 확인해 주세요.'); }
+    }));
   }
   Future<void> _addRoot() async {
     final path=await getDirectoryPath(); if(path==null||!mounted)return;
@@ -1142,6 +1155,13 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                 TextButton(onPressed: _startContentIndex, child: const Text('재색인 시작')),
                 TextButton(onPressed: () => setState(() => _contentReindexDismissed = true), child: const Text('닫기')),
               ],
+            ),
+          if (_offlineRoots.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              child: Text('연결 안 됨: ${_offlineRoots.join(', ')} (설정과 기존 색인은 그대로 둡니다)',
+                  key: const ValueKey('tm-offline-roots'), maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: TimemachineColors.of(context).error)),
             ),
           if (_error != null)
             MaterialBanner(
@@ -1593,7 +1613,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                                   children: [
                                     SizedBox(
                                       width: _fileColumnWidths['name'] ?? 100,
-                                      child: Text(item.name, overflow: TextOverflow.ellipsis),
+                                      child: Text(item.offline ? '[오프라인] ${item.name}' : item.name, overflow: TextOverflow.ellipsis),
                                     ),
                                     const SizedBox(width: 12),
                                     SizedBox(
@@ -1718,12 +1738,14 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
       ),
     );
   }
+  /// 지금 열 수 없는 조사 폴더(설정 응답의 offline_roots).
+  List<Object?> get _offlineRoots => (_settings?['offline_roots'] as List?) ?? const [];
   Widget _disabledView() {
     final roots = (_settings?['roots'] as List?) ?? const [];
     final disconnected = _error?.contains('연결하지 못했습니다') == true;
     return Center(child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:620),child:Card(child:Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
       Text('몽땅검색',style:Theme.of(context).textTheme.headlineSmall), const SizedBox(height:8), const Text('켜면 선택한 폴더의 문서 정보만 색인해 시간순으로 찾아볼 수 있습니다.'), const SizedBox(height:16), const Text('조사 폴더'),
-      for(final root in roots) Row(children:[Expanded(child:Text('• $root')),IconButton(tooltip:'조사 폴더 삭제',onPressed:(){final next=Map<String,Object?>.from(_settings!)..['roots']=List<String>.from(roots.cast<String>())..remove(root);_saveSettings(next);},icon:const Icon(Icons.close))]),
+      for(final root in roots) Row(children:[Expanded(child:Text(_offlineRoots.contains(root) ? '• $root (연결 안 됨)' : '• $root')),IconButton(tooltip:'조사 폴더 삭제',onPressed:(){final next=Map<String,Object?>.from(_settings!)..['roots']=List<String>.from(roots.cast<String>())..remove(root);_saveSettings(next);},icon:const Icon(Icons.close))]),
       OutlinedButton.icon(onPressed:_addRoot,icon:const Icon(Icons.folder_open),label:const Text('조사 폴더 추가')),
       const SizedBox(height:16), FilledButton.icon(onPressed:_enable,icon:const Icon(Icons.power_settings_new),label:const Text('켜기')),
       if (_error != null) Text(_error!,style:TextStyle(color:TimemachineColors.of(context).error)),

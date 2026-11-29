@@ -11,7 +11,9 @@
 //! 서비스 모드(SYSTEM): 고정 드라이브마다 NTFS면 MFT 열거 + USN 따라가기, 아니면(또는 볼륨을 못 열면) 디렉터리 순회.
 //! 결과에서 다른 사용자 프로필·`$Recycle.Bin`·`System Volume Information`을 뺀다(TM1 §1-5, IS1 Q9).
 //! 사용자 모드: `roots`(조사 폴더)만 디렉터리 순회, 제외 없음(그 사용자가 열 수 있는 것만 보임).
+//! MFT로 만든 볼륨은 크기·고친 시각이 비어 있어, 색인을 연 뒤 배경에서 폴더 목록으로 뒤채운다(`names/meta.rs`).
 //! 디렉터리 순회 원천은 `ReadDirectoryChangesW` 감시로 갱신한다.
+mod meta;
 mod refresh;
 
 use crate::Result;
@@ -81,6 +83,8 @@ struct Collected {
     journals: Vec<(u16, char, Journal)>,
     watcher: Option<Watcher>,
     watched: Vec<Watched>,
+    /// 크기·고친 시각을 뒤채울 볼륨(MFT로 만든 것).
+    meta_vols: Vec<u16>,
 }
 
 pub struct NamesService {
@@ -98,6 +102,7 @@ pub struct NamesService {
     recovery_wake: Condvar,
     closed: AtomicBool,
     timing: Mutex<Timing>,
+    meta: Mutex<meta::Progress>,
 }
 
 fn sort_of(s: Option<&str>) -> Result<Sort> {
@@ -159,6 +164,7 @@ impl NamesService {
             recovery_wake: Condvar::new(),
             closed: AtomicBool::new(false),
             timing: Mutex::new(Timing::default()),
+            meta: Mutex::new(meta::Progress::default()),
         })
     }
 
@@ -206,7 +212,7 @@ impl NamesService {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.collect(roots.clone())));
         match r {
             Ok(Ok(c)) => {
-                let Collected { mut names, vols, journals, watcher, watched } = c;
+                let Collected { mut names, vols, journals, watcher, watched, meta_vols } = c;
                 let timing = *self.timing.lock().unwrap_or_else(|e| e.into_inner());
                 let trees: Vec<WatchRoot> = watched.iter().map(|w| WatchRoot::new(w, &names, timing)).collect();
                 let _life = self.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
@@ -248,7 +254,7 @@ impl NamesService {
                     info.refreshing = false;
                     info.last_error = None;
                 }
-                self.start_sources(epoch, journals, watcher, trees);
+                self.start_sources(epoch, journals, watcher, trees, meta_vols);
                 if !lost.is_empty() {
                     self.report_failure(epoch, format!("usn journal unavailable: {}", lost.join(", ")));
                 }
@@ -365,7 +371,8 @@ impl NamesService {
         for (vol, _, j) in &journals {
             names.set_journal(*vol, j.id, j.next_usn);
         }
-        Ok(Collected { names, vols, journals, watcher, watched })
+        let meta_vols = vols.iter().filter(|v| v.source == "mft").map(|v| v.vol).collect();
+        Ok(Collected { names, vols, journals, watcher, watched, meta_vols })
     }
 
     fn note(&self, e: String) {
@@ -503,8 +510,17 @@ impl NamesService {
         Ok(result)
     }
 
+    /// `list`에 요청한 SID의 제외 폴더(다른 사용자 프로필 등)를 적용한 것. 파이프는 이것을 쓴다.
+    pub fn list_for(&self, sid: &str, extensions: &[String], roots: &[String], exclude: &[String], offset: usize, limit: usize) -> Result<Value> {
+        self.list_inner(Some(sid), extensions, roots, exclude, offset, limit)
+    }
+
     /// Cursor-paged file-list query (offset/next are raw index positions) used by the document and photo views.
     pub fn list(&self, extensions: &[String], roots: &[String], exclude: &[String], offset: usize, limit: usize) -> Result<Value> {
+        self.list_inner(None, extensions, roots, exclude, offset, limit)
+    }
+
+    fn list_inner(&self, sid: Option<&str>, extensions: &[String], roots: &[String], exclude: &[String], offset: usize, limit: usize) -> Result<Value> {
         use kfind_names::flag::{DELETED, DIR, CLOUD_ONLY};
         if self.state().name() != "ready" {
             return Err(format!("names index unavailable ({})", self.state().name()).into());
@@ -524,6 +540,7 @@ impl NamesService {
             return Err(format!("names index unavailable ({})", self.state().name()).into());
         };
         let view = names.view();
+        let deny: std::collections::HashSet<u32> = sid.map(|s| self.deny_for(s, names)).unwrap_or_default().into_iter().collect();
 
         // 빠른 확장자 필터: view.exts 에서 등록된 확장자 ID 중 일치하는 항목을 미리 마킹
         let mut ext_matched = vec![false; view.exts.len()];
@@ -562,6 +579,8 @@ impl NamesService {
             if !extensions.contains(&ext_lower) {
                 continue;
             }
+
+            if !deny.is_empty() && view.ancestors(id).any(|a| deny.contains(&a)) { continue; }
 
             let path = view.full_path(id);
             let canonical = normalized_path(&path);
@@ -602,15 +621,16 @@ impl NamesService {
         };
         let followers = self.sources.lock().map_err(|_| "names sources poisoned")?.usn.iter().filter(|h| !h.is_finished()).count();
         let recovery = self.recovery.lock().map_err(|_| "names recovery poisoned")?.json();
+        let meta = self.meta.lock().map_err(|_| "names meta poisoned")?.json();
         let i = self.info.lock().map_err(|_| "names info poisoned")?;
         let vols: Vec<Value> = i.vols.iter().map(refresh::volume_json).collect();
         Ok(json!({
             "state": i.state.name(), "mode": self.mode, "entries": entries, "generation": generation,
             "heap_bytes": heap, "delta": delta, "build_ms": i.build_ms, "volumes": vols,
-            "usn_followers": followers, "last_error": i.last_error, "refresh": recovery,
+            "usn_followers": followers, "last_error": i.last_error, "refresh": recovery, "meta": meta,
             "failed": match &i.state { State::Failed(e) => Some(e.clone()), _ => None },
             "version": 2,
-            "features": ["names_list", "metadata_v2", "live_refresh"],
+            "features": ["names_list", "metadata_v2", "live_refresh", "meta_backfill"],
             "commands": ["names_build", "names_query", "names_related", "names_snapshot", "names_list", "names_status"],
         }))
     }

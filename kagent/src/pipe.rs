@@ -188,6 +188,8 @@ pub fn handle(v: &Value) -> Value {
             ok(vec![
                 ("version", VERSION.into()),
                 ("paused", settings.paused.into()),
+                ("recording_halted", settings.halted.into()),
+                ("halt_notice", if settings.halted { settings.notice.as_str() } else { "" }.into()),
                 ("items", s.count().unwrap_or(0).into()),
                 ("total_bytes", s.total_bytes().unwrap_or(0).into()),
                 ("hotkey", settings.hotkey.as_str().into()),
@@ -209,11 +211,12 @@ pub fn handle(v: &Value) -> Value {
             if text.len() > 1024 * 1024 { return error("메모는 1MB 이하로 입력해 주세요."); }
             let preview = text.lines().next().unwrap_or("").chars().take(160).collect::<String>();
             let settings = a.settings.lock().unwrap().clone();
+            if settings.halted { return error(&settings.notice); }
             if settings.paused { return error("기록이 일시정지되어 있어 메모를 추가하지 못했습니다."); }
             let inserted = a.store.lock().unwrap().insert("text", text.as_bytes(), &[], &preview, "memo", now());
             match inserted {
                 Ok((id, created)) => {
-                    let _ = a.store.lock().unwrap().enforce(&settings, now());
+                    let _ = a.store.lock().unwrap().enforce_recording(&settings, now());
                     refresh_recent();
                     ok(vec![("id", id.into()), ("created", created.into())])
                 }
@@ -224,6 +227,7 @@ pub fn handle(v: &Value) -> Value {
             let Some(Value::Arr(paths)) = v.get("paths") else { return error("파일이나 폴더를 끌어 놓아 주세요.") };
             if paths.is_empty() || paths.len() > 100 { return error("한 번에 최대 100개까지 추가할 수 있습니다."); }
             let settings = a.settings.lock().unwrap().clone();
+            if settings.halted { return error(&settings.notice); }
             if settings.paused { return error("기록이 일시정지되어 있어 항목을 추가하지 못했습니다."); }
             let mut accepted = Vec::with_capacity(paths.len());
             let mut images = Vec::new();
@@ -266,7 +270,7 @@ pub fn handle(v: &Value) -> Value {
                 if let Ok((_, created)) = inserted { if created { added += 1; } }
             }
             if accepted.is_empty() {
-                let _ = a.store.lock().unwrap().enforce(&settings, now());
+                let _ = a.store.lock().unwrap().enforce_recording(&settings, now());
                 refresh_recent();
                 return ok(vec![("created", (added > 0).into()), ("count", added.into())]);
             }
@@ -277,7 +281,7 @@ pub fn handle(v: &Value) -> Value {
             let inserted = a.store.lock().unwrap().insert("files", payload.as_bytes(), &[], &preview, "drop", now());
             match inserted {
                 Ok((id, created)) => {
-                    let _ = a.store.lock().unwrap().enforce(&settings, now());
+                    let _ = a.store.lock().unwrap().enforce_recording(&settings, now());
                     refresh_recent();
                     ok(vec![("id", id.into()), ("created", created.into()), ("count", ((accepted.len() as i64) + added).into())])
                 }
@@ -341,14 +345,22 @@ pub fn handle(v: &Value) -> Value {
             unsafe { PostMessageW(hwnd, WM_PAUSE, (v.str("cmd") == Some("pause")) as usize, 0) };
             ok(vec![])
         }
-        "settings_get" => ok(vec![("settings", a.settings.lock().unwrap().to_json()),
-            ("hotkey_ok", a.hotkey_ok.load(std::sync::atomic::Ordering::Relaxed).into()),
-            ("capture_dirs", crate::capture_plan_json(&a.capture_plan.lock().unwrap()))]),
+        "settings_get" => {
+            // 잠금은 한 번만 잡고 놓은 뒤 다음 잠금을 잡는다.
+            let current = a.settings.lock().unwrap().clone();
+            ok(vec![("settings", current.to_json()),
+                ("settings_notice", current.notice.as_str().into()),
+                ("recording_halted", current.halted.into()),
+                ("hotkey_ok", a.hotkey_ok.load(std::sync::atomic::Ordering::Relaxed).into()),
+                ("capture_dirs", crate::capture_plan_json(&a.capture_plan.lock().unwrap()))])
+        }
         "settings_set" => {
             let Some(new) = v.get("settings") else { return error("설정을 확인해 주세요.") };
             // 빠른 목록 설정 메뉴와 같은 길(검사·저장·정리·창 갱신).
             let snapshot = crate::update_settings(new);
             ok(vec![("settings", snapshot.to_json()),
+                ("settings_notice", snapshot.notice.as_str().into()),
+                ("recording_halted", snapshot.halted.into()),
                 ("hotkey_ok", a.hotkey_ok.load(std::sync::atomic::Ordering::Relaxed).into()),
                 ("capture_dirs", crate::capture_plan_json(&a.capture_plan.lock().unwrap()))])
         }

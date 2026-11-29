@@ -58,6 +58,18 @@ pub fn kind_from_reason(r: u32) -> ChangeKind {
     }
 }
 
+/// 폴더 목록에서 읽은 항목 하나의 메타(뒤채움용). 내용을 열지 않고 부모 폴더 목록만으로 얻는다.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryMeta {
+    /// 레코드 번호(파일 참조 번호의 아래 48비트).
+    pub rec: u64,
+    pub attrs: u32,
+    /// 논리 크기(바이트).
+    pub size: u64,
+    /// 고친 시각(FILETIME 100ns).
+    pub mtime: i64,
+}
+
 /// 파일 참조 번호(64비트) → 레코드 번호(아래 48비트).
 #[inline]
 pub fn rec_of(frn: u64) -> u64 {

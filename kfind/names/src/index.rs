@@ -2,7 +2,7 @@
 use std::collections::HashMap;
 
 use crate::build::Builder;
-use crate::source::{Change, ChangeKind, attr, rec_of};
+use crate::source::{Change, ChangeKind, EntryMeta, attr, rec_of};
 
 /// 없음(부모 없음·레코드 없음).
 pub const NONE: u32 = u32::MAX;
@@ -10,6 +10,17 @@ pub const NONE: u32 = u32::MAX;
 pub const SIZE_UNKNOWN: u64 = u64::MAX;
 /// 고친 시각을 모름. 날짜 순에서 맨 뒤.
 pub const TIME_UNKNOWN: i64 = i64::MIN;
+
+/// 덧붙일 자리가 모자라면 지금 크기의 1/32(적어도 `MIN_GROWTH`개)만 더 잡는다. 만든 직후의 배열은 용량이 꼭 맞아,
+/// `Vec` 기본 증가(2배)에 맡기면 변경 하나에 색인 전용 메모리가 곱절이 된다(KFINV1). 늘리는 폭이 크기에 비례하므로
+/// 덧붙임의 평균 비용은 상수이고, 1/32(3.1%)씩이면 압축 기준(5% 또는 6만 건) 사이의 재할당은 한두 번이다.
+fn reserve_tail<T>(v: &mut Vec<T>, additional: usize) {
+    const MIN_GROWTH: usize = 1024;
+    if v.capacity() - v.len() < additional {
+        let step = (v.len() / 32).max(if v.is_empty() { 0 } else { MIN_GROWTH });
+        v.reserve_exact(additional.max(step));
+    }
+}
 
 /// Compact record-number → index lookup. Most indexes have fewer than 16,777,215 items,
 /// so three bytes per MFT record slot are enough; larger indexes use the wide fallback.
@@ -97,6 +108,7 @@ impl RecMap {
         }
         let old_len = self.len;
         if let Some(wide) = &mut self.wide {
+            reserve_tail(wide, new_len - old_len);
             wide.resize(new_len, value);
             self.len = new_len;
             return;
@@ -109,6 +121,7 @@ impl RecMap {
             self.len = new_len;
             return;
         }
+        reserve_tail(&mut self.packed, (new_len - old_len) * 3);
         self.packed.resize(new_len * 3, 0);
         self.len = new_len;
         let fill = if value == NONE { Self::NONE24 } else { value };
@@ -634,6 +647,17 @@ impl Names {
             self.depth[parent as usize] as u32 + 1
         };
         let f = kfind_core::fold(name);
+        reserve_tail(&mut self.fold, f.len() + 1);
+        reserve_tail(&mut self.name, name.len());
+        reserve_tail(&mut self.fold_off, 1);
+        reserve_tail(&mut self.name_off, 1);
+        reserve_tail(&mut self.parent, 1);
+        reserve_tail(&mut self.depth, 1);
+        reserve_tail(&mut self.ext, 1);
+        reserve_tail(&mut self.flags, 1);
+        reserve_tail(&mut self.size, 1);
+        reserve_tail(&mut self.mtime, 1);
+        reserve_tail(&mut self.end, 1);
         self.fold.extend_from_slice(f.as_bytes());
         self.fold.push(0);
         self.fold_off.push(self.fold.len() as u32);
@@ -722,6 +746,77 @@ impl Names {
         }
         self.generation += 1;
         true
+    }
+
+    /// 크기·고친 시각을 뒤채울 폴더(살아 있는 자식이 있는 폴더)의 레코드 번호. 색인 순서(DFS)대로 준다.
+    /// 온라인 전용 표지 폴더는 목록을 열면 클라우드에서 가져올 수 있어 뺀다.
+    pub fn meta_dirs(&self, vol: u16) -> Vec<u64> {
+        let Some(volume) = self.vols.get(vol as usize) else {
+            return Vec::new();
+        };
+        let v = self.view();
+        let mut has_child = vec![false; self.len()];
+        for i in 0..self.len() as u32 {
+            if v.is_live(i) {
+                let p = v.parent_of(i);
+                if p != NONE {
+                    has_child[p as usize] = true;
+                }
+            }
+        }
+        let want = flag::DIR | flag::DELETED | flag::CLOUD_ONLY;
+        let mut dirs: Vec<(u32, u64)> = volume
+            .recmap
+            .iter()
+            .enumerate()
+            .filter(|&(_, i)| i != NONE && has_child[i as usize] && v.flags[i as usize] & want == flag::DIR)
+            .map(|(rec, i)| (i, rec as u64))
+            .collect();
+        dirs.sort_unstable();
+        dirs.into_iter().map(|(_, rec)| rec).collect()
+    }
+
+    /// 레코드 번호로 살아 있는 폴더의 전체 경로.
+    pub fn dir_path_of(&self, vol: u16, rec: u64) -> Option<String> {
+        let i = self.lookup(vol, rec_of(rec));
+        let v = self.view();
+        (i != NONE && v.flags[i as usize] & (flag::DIR | flag::DELETED) == flag::DIR).then(|| v.full_path(i))
+    }
+
+    /// 폴더 `dir_rec`의 목록으로 **모르는** 크기·고친 시각만 채운다(USN이 먼저 적은 값은 두고, 그 폴더의
+    /// 자식이 아닌 항목은 건드리지 않는다). 채운 항목 수를 돌려준다.
+    /// 일치 집합은 달라지지 않아 세대를 올리지 않는다(정렬 열쇠는 질의마다 다시 계산한다).
+    pub fn fill_meta(&mut self, vol: u16, dir_rec: u64, items: &[EntryMeta]) -> usize {
+        let dir = self.lookup(vol, rec_of(dir_rec));
+        if dir == NONE || self.flags[dir as usize] & flag::DELETED != 0 {
+            return 0;
+        }
+        let mut filled = 0;
+        for e in items {
+            let i = self.lookup(vol, rec_of(e.rec));
+            if i == NONE || i == dir {
+                continue;
+            }
+            let o = i as usize;
+            let is_dir = self.flags[o] & flag::DIR != 0;
+            if self.flags[o] & flag::DELETED != 0
+                || is_dir != (e.attrs & attr::DIRECTORY != 0)
+                || self.view().parent_of(i) != dir
+            {
+                continue;
+            }
+            let mut changed = false;
+            if !is_dir && self.size[o] == SIZE_UNKNOWN {
+                self.size[o] = e.size;
+                changed = true;
+            }
+            if self.mtime[o] == TIME_UNKNOWN {
+                self.mtime[o] = e.mtime;
+                changed = true;
+            }
+            filled += usize::from(changed);
+        }
+        filled
     }
 
     /// 지우기. 바뀌었으면 true.

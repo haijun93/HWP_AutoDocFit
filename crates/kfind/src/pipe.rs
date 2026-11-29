@@ -626,7 +626,7 @@ impl Handler {
                 Ok(r)
             }
             Request::NamesList { extensions, roots, exclude, offset, limit } => {
-                self.names.list(&extensions, &roots, &exclude, offset, limit)
+                self.names.list_for(sid, &extensions, &roots, &exclude, offset, limit)
             }
             Request::NamesBuild { roots } => self.names.build(roots),
             Request::NamesStatus {} => self.names.status(),
