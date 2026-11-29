@@ -73,6 +73,7 @@ The HWP application itself (HWPFrame.HwpObject) is not bundled; the user's insta
 | fancy-regex 0.14.0, regex 1.13.1, serde_json 1.0 | 위계 엔진(`hierarchy`, `hierarchy.exe`·`hierarchy.dll`, Rust) | fancy-regex: MIT, regex·serde_json: MIT OR Apache-2.0 | 의존성: `hierarchy/Cargo.toml` |
 | regex 1.13.1 | 몽땅클립보드 에이전트(`kagent`, Rust) | MIT OR Apache-2.0 | 의존성: `kagent/Cargo.toml` |
 | fst 0.4.7, roaring 0.12.0, memmap2 0.9.12, serde 1.0, serde_json 1.0, windows-sys 0.59 | 몽땅검색 단축키 앱(`ktm`, `ktm.exe`, Rust, kfind-core 사용) | fst·memchr: Unlicense OR MIT, 나머지: MIT OR Apache-2.0 | 의존성: `ktm/Cargo.toml` |
+| windows 0.62.2(COM 바인딩: 끌어 놓기용 셸 데이터 객체) | 몽땅검색 단축키 앱(`ktm`, `ktm.exe`, Rust) | MIT OR Apache-2.0 | 의존성: `ktm/Cargo.toml`, 라이선스는 일반 지식 |
 | windows-sys 0.59 | 가상 폴더 창(`kvf`, `kvf.exe`, Rust) | MIT OR Apache-2.0 | 의존성: `kvf/Cargo.toml` |
 | ffi 2.2.0 | Flutter 화면(위계 엔진 DLL 연결) | BSD-3-Clause | 의존성: `flutter_ui/pubspec.yaml`, 라이선스는 일반 지식 |
 | pythonnet 3.2.1, clr_loader 0.3.1, proxy_tools 0.1.0, bottle 0.13.4, cffi 2.1.1, pycparser 3.12, typing_extensions 4.16.0, pywin32-ctypes 0.2.3 | pywebview·cryptography가 함께 쓰는 하위 의존성(실행 파일에 포함) | pythonnet·proxy_tools·bottle: MIT, cffi: MIT-0, pycparser·pywin32-ctypes: BSD-3-Clause, typing_extensions: PSF-2.0, clr_loader: MIT(PyPI에 표기 없음 — 원본 저장소 기준, 확인 필요) | 버전: `requirements-lock.txt` |

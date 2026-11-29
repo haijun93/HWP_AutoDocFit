@@ -1,4 +1,5 @@
 pub mod backend;
+pub mod actions;
 pub mod app_host;
 pub mod export;
 pub mod frame;
@@ -10,6 +11,8 @@ pub mod open;
 pub mod paragraphs;
 pub mod paths;
 pub mod settings;
+#[cfg(windows)]
+pub mod shell;
 pub mod theme;
 pub mod tm_state;
 pub mod tray;
