@@ -1272,7 +1272,11 @@ class ContentSearchIndex:
         if excluded_name(os.path.basename(path)):
             self.remove_file(path)
             return {"indexed": False, "error": None}
-        stat = os.stat(path)
+        try:
+            stat = os.stat(path)
+        except OSError as exc:
+            # 사라졌거나 연결이 끊긴 파일: 기존 색인은 두고 실패만 알린다(정리는 훑은 뒤에 한다).
+            return {"indexed": False, "error": f"{type(exc).__name__}: {exc}"}
         ctime = getattr(stat, "st_ctime", 0.0)
         mtime = stat.st_mtime
         size = stat.st_size
@@ -1339,6 +1343,8 @@ class ContentSearchIndex:
             return {"indexed": True, "error": None}
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
+            if not os.path.isfile(path):  # 읽는 도중에 끊김: 앞서 색인한 본문을 지우지 않는다.
+                return {"indexed": False, "error": reason}
             with self._lock:
                 self._ensure_paragraph_map()
             with self._lock, self._map_kept(), self._index_transaction(path):

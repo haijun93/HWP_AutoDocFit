@@ -80,6 +80,16 @@ def _stat_times(info):
     return info.st_mtime, ctime
 
 
+def listable(folder):
+    """폴더를 지금 열 수 있는가. 열 수 없는 조사 폴더의 색인은 지우지 않는다(분리·끊김·삭제)."""
+    try:
+        with os.scandir(folder) as iterator:
+            next(iterator, None)
+        return True
+    except OSError:
+        return False
+
+
 def scan_root(store, root, rules=None, *, cancel=None, progress=None, chunk=CHUNK, recalculate=None):
     """root 아래를 훑어 색인을 갱신한다. cancel()이 참이면 지금까지 한 것만 쓰고 멈춘다(삭제 정리는 생략)."""
     rules = rules or Rules()
@@ -88,6 +98,9 @@ def scan_root(store, root, rules=None, *, cancel=None, progress=None, chunk=CHUN
         recalculate = prev_mode is not None and prev_mode != rules.time_mode
     root = os.path.abspath(root)
     result = ScanResult()
+    if not listable(root):
+        result.errors.append((root, "RootUnavailable"))
+        return result
     store.purge_excluded()
     known = store.known(root)
     seen_keys = set()
@@ -109,7 +122,7 @@ def scan_root(store, root, rules=None, *, cancel=None, progress=None, chunk=CHUN
                 if progress:
                     progress(result)
         result.written += store.upsert_many(pending)
-        if not result.cancelled:
+        if not result.cancelled and listable(root):
             gone = [key for key in known if key not in seen_keys]
             result.removed = store.delete_keys(gone) if gone else 0
             store.set_meta("time_mode", rules.time_mode)
@@ -161,7 +174,8 @@ def scan_root(store, root, rules=None, *, cancel=None, progress=None, chunk=CHUN
                     if progress:
                         progress(result)
     result.written += store.upsert_many(pending)
-    if not result.cancelled:
+    # 훑는 도중에 끊겼으면 못 본 파일은 '지워진 것'이 아니다.
+    if not result.cancelled and listable(root):
         gone = [key for key in known if key not in seen_keys]
         result.removed = store.delete_keys(gone) if gone else 0
         store.set_meta("time_mode", rules.time_mode)

@@ -118,6 +118,17 @@ struct Row {
     cloud: bool,
 }
 
+/// 폴더를 지금 열 수 있는가. 열 수 없는 조사 폴더의 색인은 지우지 않는다(분리·끊김·삭제).
+fn listable(folder: &str) -> bool {
+    std::fs::read_dir(folder).is_ok()
+}
+
+/// 훑고 감시해도 되는 조사 폴더: 열리는 보통 폴더(링크·정션이 아님).
+pub fn usable_root(root: &str) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir() && m.file_attributes() & REPARSE == 0) && listable(root)
+}
+
 pub struct Timeline {
     conn: Connection,
     pub mtime_only: bool,
@@ -175,6 +186,9 @@ impl Timeline {
 
     /// 조사 폴더 전체 증분 갱신(변경 없는 파일은 쓰지 않음, 사라진 파일 정리).
     pub fn scan_root(&self, root: &str) -> Result<ScanResult, String> {
+        if !usable_root(root) {
+            return Ok(ScanResult::default());
+        }
         let known = self.known(root)?;
         let mut seen = HashSet::new();
         let mut pending = Vec::new();
@@ -206,6 +220,10 @@ impl Timeline {
             }
         }
         result.written += self.upsert(root, &pending)?;
+        // 훑는 도중에 끊겼으면 못 본 파일은 '지워진 것'이 아니다.
+        if !listable(root) {
+            return Ok(result);
+        }
         let gone: Vec<&String> = known.keys().filter(|k| !seen.contains(*k)).collect();
         if !gone.is_empty() {
             self.conn.exec("BEGIN")?;
@@ -222,6 +240,9 @@ impl Timeline {
     pub fn apply(&self, root: &str, relative: &str) -> Result<(), String> {
         let parts = safe_relative_path(relative).ok_or_else(|| "잘못된 상대 경로".to_string())?;
         let path = format!("{}\\{}", root.trim_end_matches('\\'), relative);
+        if !usable_root(root) {
+            return Ok(());
+        }
         // 경로 중간에 제외 폴더가 있으면 무시.
         if parts[..parts.len().saturating_sub(1)].iter().any(|p| skip_dir(p, 0)) {
             return Ok(());
@@ -273,7 +294,8 @@ impl Timeline {
         let mut stale = Vec::new();
         self.conn.query("SELECT DISTINCT root FROM files", &[], |r| {
             let root = r.text(0);
-            if !keep.contains(&root) {
+            // 네트워크 폴더는 에이전트 설정에서 걸러지고 앱이 관리한다. 에이전트는 지우지 않는다.
+            if !keep.contains(&root) && !root.starts_with(r"\\") {
                 stale.push(root);
             }
         })?;
@@ -417,6 +439,32 @@ mod tests {
         assert_eq!(tl.count(), 3);
         assert_eq!(tl.drop_other_roots(&[]).unwrap(), 3);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unavailable_roots_keep_their_entries() {
+        let base = std::env::temp_dir().join(format!("kagent-tl-offline-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (root, gone) = (base.join("root"), base.join("unplugged"));
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("a.pdf"), b"a").unwrap();
+        std::fs::write(root.join("sub").join("b.pdf"), b"b").unwrap();
+        let r = root.to_string_lossy().into_owned();
+        let tl = Timeline::open(":memory:").unwrap();
+        tl.scan_root(&r).unwrap();
+        std::fs::rename(&root, &gone).unwrap();
+        assert_eq!(tl.scan_root(&r).unwrap().removed, 0);
+        tl.apply(&r, "a.pdf").unwrap();
+        tl.apply(&r, "sub").unwrap();
+        assert_eq!(tl.count(), 2);
+        // 설정에 남아 있는 폴더, 에이전트가 맡지 않는 네트워크 폴더의 항목은 지우지 않는다.
+        assert_eq!(tl.drop_other_roots(std::slice::from_ref(&r)).unwrap(), 0);
+        let share = r"\\server\share";
+        tl.upsert(share, &[Row { path: format!(r"{share}\c.pdf"), name: "c.pdf".into(), kind: "pdf", size: 1,
+                                mtime: 1.0, ctime: 1.0, cloud: false }]).unwrap();
+        assert_eq!(tl.drop_other_roots(&[]).unwrap(), 2);
+        assert_eq!(tl.count(), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
