@@ -67,20 +67,21 @@ fn query_interpretation_differences() {
     assert_eq!(pair(&n, "예산_집행"), (4, 1), "구분 기호를 빼고 비교");
     assert_eq!(pair(&n, "예산집행"), (4, 1), "붙여 쓴 말이 띄어 쓴 이름도 찾음");
     assert_eq!(pair(&n, "보고"), (3, 2), "NFD 이름을 NFC 로 맞춤");
-    assert_eq!(pair(&n, "보고 ("), (3, 1), "기호뿐인 낱말은 조건에서 빠짐");
+    assert_eq!(pair(&n, "보고 ("), (1, 1), "기호뿐인 낱말은 그 글자를 이름에서 찾음(SYMQUERY1)");
     assert_eq!(pair(&n, "설계 -초안"), (0, 1), "앞의 - 는 제외 연산자");
     assert_eq!(pair(&n, "보고;초안"), (1, 0), "; 는 묶음 교집합");
 }
 
-/// 낱말이 하나도 남지 않으면 조건 없는 질의가 되어 모든 항목이 나온다(사용자 결정 대상, 결과 문서 참고).
+/// 낱말이 모두 기호여도 전 항목이 아니라 그 글자가 든 이름만 나온다(SYMQUERY1, 승인 2026-11-29).
 #[test]
-fn symbol_only_query_matches_every_entry() {
+fn symbol_only_query_matches_the_literal_characters() {
     let (n, _) = index();
-    let all = n.len();
-    for text in ["(", "_", "★", ". -"] {
-        assert_eq!(ours(&n, text, Vec::new()), all, "{text}");
+    // (입력, 글자 그대로 비교할 낱말). `. -` 의 홀로 선 `-` 는 다른 낱말이 있어 입력 중인 연산자로 본다.
+    for (text, words) in [("(", "("), ("_", "_"), ("★", "★"), (". -", ".")] {
+        assert_eq!(ours(&n, text, Vec::new()), literal(&n, words), "{text}");
     }
     assert_eq!(literal(&n, "("), 1);
+    assert_eq!(literal(&n, "★"), 0);
 }
 
 #[test]

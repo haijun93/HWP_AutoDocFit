@@ -129,3 +129,27 @@ fn unreadable_roots_fail_instead_of_becoming_an_empty_ready_index() {
     call(&h, json!({"command":"names_build","roots":[empty.path()]})).unwrap();
     assert_eq!(wait_ready(&h)["state"], "ready");
 }
+
+/// SYMQUERY1: 기호만 있는 질의는 전 항목이 아니라 그 글자가 이름에 든 것만(질의·전수 응답 모두).
+#[test]
+fn symbol_only_queries_match_literally_over_the_pipe_commands() {
+    let idx = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let h = Handler::new(idx.path().to_path_buf());
+    for name in ["합성(1).txt", "합성_2.txt", "★3.txt", "합성4.txt"] {
+        std::fs::write(data.path().join(name), b"").unwrap();
+    }
+    call(&h, json!({"command":"names_build","roots":[data.path()]})).unwrap();
+    assert_eq!(wait_ready(&h)["state"], "ready");
+    // 임시 폴더 경로의 글자에 걸리지 않게 파일만 묻는다.
+    for command in ["names_query", "names_snapshot"] {
+        for (id, (text, want)) in [("(", "합성(1).txt"), ("_", "합성_2.txt"), ("★", "★3.txt"), ("합성 _", "합성_2.txt")]
+            .into_iter()
+            .enumerate()
+        {
+            let q = call(&h, json!({"command":command,"id":id,"text":format!("{text} file:")})).unwrap();
+            assert_eq!(q["total"], 1, "{command} {text}: {q}");
+            assert_eq!(q["items"][0]["name"], want, "{command} {text}");
+        }
+    }
+}
