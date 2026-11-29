@@ -1796,6 +1796,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
         return bind_function(_자간자동조정_본체, _docfit_namespace)
     if _docfit_symbol == '본문_기존자간조정':
         def 본문_기존자간조정():
+            from docfit_core import progress_log
             # 호출 전 단계가 남긴 커서 위치에 의존하면 두 번째 '최종 검사'가 문서
             # 끝에서 시작해 아무것도 검사하지 않는 경우가 생긴다. 모든 호출은
             # 본문 시작부터 독립적으로 전수 검사한다.
@@ -1807,6 +1808,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                 if 중단_요청됨():
                     return False
                 현재위치 = hwp.GetPos()
+                progress_log.tick(현재위치)
                 if 쪽범위_끝지남(현재위치):
                     return True
                 if (_알파_일괄서식_문서 and 현재위치[0] == 0
@@ -1956,11 +1958,13 @@ def _install(*, _docfit_namespace, _docfit_symbol):
     if _docfit_symbol == '_문단세트_줄순회':
         def _문단세트_줄순회(시작, 처리):
             """본문 문단 하나의 화면줄마다 처리()를 부른다(기존 본문_기존자간조정·본문_문장부호_처리의 문단 안 부분)."""
+            from docfit_core import progress_log
             hwp.SetPos(*시작)
             직전 = None
             정체 = 0
             while not 중단_요청됨():
                 현재 = hwp.GetPos()
+                progress_log.tick(현재)
                 if 현재[0] != 시작[0] or 현재[1] != 시작[1]:
                     return True
                 if 현재 == 직전:
@@ -2160,6 +2164,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             정리 호출 여부를 가르는 데는 쓰고 있었지만, 정작 재시도 예산 선택에는
             반영하지 않아 한 칸 표 안의 단어 분리가 5단계 만에 포기되고 있었다.
             """
+            from docfit_core import progress_log
             if 재검사_본문뿐인가():
                 return not 중단_요청됨()   # 다시 볼 칸이 없으면 표를 조사하지 않는다.
             # 바로 앞 서식 단계(한칸표_자간조정)가 이미 처리한 한 칸 표는 다시 방문하지 않는다. 같은 줄을 두 번
@@ -2202,6 +2207,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                     if 중단_요청됨():
                         return False
                     시작위치 = hwp.GetPos()
+                    progress_log.tick(시작위치)
                     현재영역_한칸표 = hwp.GetPos()[0] in 한칸표영역
                     # 표/글상자/각주/미주 내부 텍스트도 본문과 동일한 공백 규칙을 적용한다.
                     if (작업_모드 != "spacing" and not 현재영역_한칸표
@@ -2237,6 +2243,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             한다. 표 전용 예산을 쓰면 본문에서는 무리 없이 풀리는 정도의 단어 분리도
             이 박스 안에서는 예산 부족만으로 실패로 남는다.
             """
+            from docfit_core import progress_log
             original = hwp.GetPos()
             한칸표_처리영역.clear()
             try:
@@ -2253,6 +2260,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                         if 중단_요청됨():
                             return False
                         start = hwp.GetPos()
+                        progress_log.tick(start)
                         if 자간자동조정(최대시도=자간_최대시도_본문) is False:
                             return False
                         hwp_run('MoveLineEnd')
@@ -2294,6 +2302,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             자간조정을 시작하도록 한다. 회차마다 반복하면 1회차의 압축 결과가
             지워지므로 문서당 정확히 한 번만 호출해야 한다.
             """
+            from docfit_core import progress_log
             if hwp is None:
                 return False
             try:
@@ -2305,6 +2314,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                             return False
                         hwp_run('MoveParaBegin')
                         start = hwp.GetPos()
+                        progress_log.tick(start)
                         if start[0] != area or (area == 0 and 쪽범위_끝지남(start)):
                             break
                         hwp_run('MoveParaEnd')

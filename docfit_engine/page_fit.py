@@ -707,6 +707,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             한/글의 '문단 보호' 항목 이름은 KeepLinesTogether다(KeepLines는 없는 항목이라 읽으면 None,
             쓰면 무시된다 — 실측 2026-10-01). 문단 보호는 한 문단만 옮기므로 원문 설정을 그대로 둔다.
             """
+            from docfit_core import progress_log
             original = hwp.GetPos()
             changed = 0
             try:
@@ -717,6 +718,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                         return False
                     hwp_run('MoveParaBegin')
                     pos = hwp.GetPos()
+                    progress_log.tick(pos)
                     if 쪽범위_끝지남(pos):
                         break
                     if pos in visited:
@@ -4685,6 +4687,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
         return bind_function(_문장부호_줄병합_시도_본체, _docfit_namespace)
     if _docfit_symbol == '본문_문장부호_처리':
         def 본문_문장부호_처리():
+            from docfit_core import progress_log
             hwp_run("MoveDocBegin")
             끝위치 = 끝위치추출()
             순회_시작()
@@ -4696,6 +4699,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                 if 중단_요청됨():
                     return False
                 현재위치 = hwp.GetPos()
+                progress_log.tick(현재위치)
                 if 쪽범위_끝지남(현재위치):
                     return True
                 if (_알파_일괄서식_문서 and 현재위치[0] == 0
@@ -4799,6 +4803,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             가운데 열이 세로 병합된 표가 세 조각으로 나뉘어 셀 너비 맞춤이 엉뚱한 열에
             너비를 넣었다. 칸을 담은 표 컨트롤(ParentCtrl)의 앵커 위치로 묶는다.
             """
+            from docfit_core import progress_log
             묶음 = {}
             area = 1
             while True:
@@ -4807,6 +4812,7 @@ def _install(*, _docfit_namespace, _docfit_symbol):
                 area += 1
                 try:
                     hwp.SetPos(area, 0, 0)
+                    progress_log.tick((area, 0))
                 except Exception:
                     break
                 if hwp.GetPos()[0] != area:

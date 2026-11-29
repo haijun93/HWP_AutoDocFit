@@ -457,10 +457,16 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
     if _docfit_symbol == '단계시간_시작':
         def 단계시간_시작():
             global _단계시간표
+            from docfit_core import progress_log
             지금 = time.perf_counter()
             _단계시간표 = {'시작': 지금, '현재': '준비', '현재시작': 지금, '합': {}, '순서': [], '기록': []}
             from docfit_core import com_perf
             com_perf.start_document()
+            from docfit_engine.context import current_context
+            context = current_context()
+            if context is not None:
+                progress_log.start(context.callbacks.log)
+                progress_log.stage('준비')
         return bind_function(단계시간_시작, _docfit_namespace)
     if _docfit_symbol == '_단계시간_닫기':
         def _단계시간_닫기(표, 지금):
@@ -480,19 +486,23 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
     if _docfit_symbol == '단계시간_구간':
         def 단계시간_구간(이름):
             """직전 구간을 닫고 이름 구간을 시작한다. 계측 중이 아니면 아무것도 하지 않는다."""
+            from docfit_core import progress_log
             표 = _단계시간표
             if 표 is None or not 이름:
                 return
             지금 = time.perf_counter()
             _단계시간_닫기(표, 지금)
             표['현재'], 표['현재시작'] = 이름, 지금
+            progress_log.stage(이름)
             from docfit_core import com_perf
             com_perf.set_stage(이름)
         return bind_function(단계시간_구간, _docfit_namespace)
     if _docfit_symbol == '단계시간_끝':
         def 단계시간_끝():
             global _단계시간표
+            from docfit_core import progress_log
             표, _단계시간표 = _단계시간표, None
+            progress_log.stop()
             if 표 is None:
                 return None
             지금 = time.perf_counter()
@@ -551,6 +561,7 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
         return bind_function(_문서_편집_시도, _docfit_namespace)
     if _docfit_symbol == 'hwp_run':
         def hwp_run(command):
+            from docfit_core import progress_log
             if hwp is None:
                 raise RuntimeError("HWP 객체가 없습니다.")
             if not (str(command).startswith("Move") or command in ("Cancel", "Select", "SelectAll")):
@@ -562,6 +573,7 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
                     # 문두 라벨만 있는 줄에는 조정을 실행하지 않는다.
                     if not 자간조정_현재줄_본문선택():
                         raise 문두보호_조정불가('문두 보호: 이 화면줄에 조정 가능한 본문이 없습니다')
+                progress_log.command(command)
                 return hwp.Run(command)
             except 문두보호_조정불가:
                 raise
@@ -728,8 +740,10 @@ def _install(*, _docfit_namespace, _docfit_symbol, bind_function):
             문서 내용이 처리 중 삽입/삭제되어도 미리 저장한 문서 끝 좌표에 의존하지 않는다.
             더 이상 이동할 수 없으면 False를 반환한다.
             """
+            from docfit_core import progress_log
             hwp_run("MoveParaEnd")
             문단끝 = hwp.GetPos()
+            progress_log.tick(문단끝)
             hwp_run("MoveNextChar")
             다음위치 = hwp.GetPos()
             return 다음위치 != 문단끝
