@@ -286,11 +286,13 @@ class TimemachineApi {
 
   Future<List<TimemachineItem>> fileSearch(
     String query, {
+    void Function(String? notice)? onNotice,
     int limit = 200,
     List<String>? kinds,
     List<String>? roots,
     double? start,
     double? end,
+    void Function(String? state)? onNamesIndex,
   }) async {
     final payload = <String, Object?>{
       'query': query,
@@ -304,6 +306,10 @@ class TimemachineApi {
     if (response['ok'] != true) {
       throw Exception(response['message'] ?? '파일 검색에 실패했습니다.');
     }
+    // 파일명 색인 조회 상태(ok·partial·unavailable·skipped). 구형 서비스는 주지 않는다.
+    final namesIndex = response['names_index'];
+    onNamesIndex?.call(namesIndex is String ? namesIndex : null);
+    onNotice?.call(response['query_notice'] as String?);
     final raw = response['items'];
     if (raw is! List) return [];
     final results = <TimemachineItem>[];

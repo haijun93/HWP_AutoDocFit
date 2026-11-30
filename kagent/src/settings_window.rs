@@ -277,11 +277,19 @@ unsafe fn combo(h: HWND, id: i32, label: &str, vals: &[i64], cur: i64, unit: &st
 }
 unsafe fn build(h: HWND) {
     let s = if LIVE.load(Ordering::Relaxed) {
-        let mut current = crate::app().settings.lock().unwrap();
-        current.recover(&format!("{}\\settings.json", data_dir()));
-        current.clone()
+        crate::app().settings.lock().unwrap().recover(&format!("{}\\settings.json", data_dir()));
+        crate::halted_now();
+        crate::app().settings.lock().unwrap().clone()
     } else {
-        load()
+        let s = load();
+        if s.halted {
+            // 실행 중인 에이전트도 지금 확인해 멈추게 한다(상태 요청). 에이전트가 없으면 아무 일도 없다.
+            let args = std::env::args().collect::<Vec<_>>();
+            let pipe = args.windows(2).find(|pair| pair[0] == "--pipe").map(|pair| pair[1].clone())
+                .unwrap_or_else(crate::pipe::pipe_name);
+            let _ = crate::lifecycle_pipe_request(&pipe, &crate::json::Value::obj(vec![("cmd", "status".into())]));
+        }
+        s
     };
     SHOWN_UNREAD.store(s.health == Health::Unread, Ordering::Relaxed);
     SHOWN_HALTED.store(s.halted, Ordering::Relaxed);

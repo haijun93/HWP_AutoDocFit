@@ -104,7 +104,16 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   List<TimemachineItem> _fileSearchResults = [];
   bool _fileSearchActive = false;
   bool _fileSearchSupported = true;
+  String? _fileSearchNamesIndex;
   int _fileSearchRevision = 0;
+  /// 이름 검색 문법 안내(백엔드 `query_notice`). 파일 검색 쪽이 목록 쪽보다 자세해 먼저 보인다.
+  String? _fileQueryNotice, _listQueryNotice;
+  static const _nameSyntaxHelp = '파일 이름 검색 문법\n'
+      '*.hwp  보고?  : 와일드카드(이름 전체)\n'
+      '(보고|계획)  : 하나라도\n'
+      'size:>1mb  size:1mb..10mb  : 크기(파일)\n'
+      'dm:오늘  dm:이번주  dm:2026-11  : 수정 날짜\n'
+      '크기·날짜를 모르는 항목은 빠집니다. 생성 날짜(dc:)는 지원하지 않습니다.';
   String _fileSortColumn = 'name';
   bool _fileSortAscending = true;
   final Map<String, double> _fileColumnWidths = {
@@ -356,6 +365,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     }
     if (request.tab == 'file') {
       _query = query;
+      setState(() => _fileQueryNotice = null);
       unawaited(_filtersChanged());
       if (_fileTableView || _fileSearchActive) await _runFileSearch(query);
       return null;
@@ -411,6 +421,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     }
     if (tab == 'file') {
       _query = '';
+      setState(() { _fileQueryNotice = null; _listQueryNotice = null; });
       unawaited(_filtersChanged());
       if (_fileTableView || _fileSearchActive) unawaited(_runFileSearch(''));
       return;
@@ -563,13 +574,18 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
       setState(() {
         _fileSearchResults = [];
         _fileSearchActive = false;
+        _fileQueryNotice = null;
       });
       return;
     }
     try {
+      String? notice;
       final roots = _settings?['roots'];
+      String? namesIndex;
       final results = await _api.fileSearch(
         query,
+        onNamesIndex: (state) => namesIndex = state,
+        onNotice: (value) => notice = value,
         kinds: _selectedKinds.isEmpty ? null : _selectedKinds.toList(),
         roots: roots is List ? roots.map((e) => '$e').toList() : null,
         start: _start == null ? null : _start!.millisecondsSinceEpoch / 1000,
@@ -578,6 +594,8 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
       if (!mounted || rev != _fileSearchRevision) return;
       setState(() {
         _fileSearchResults = results;
+        _fileSearchNamesIndex = namesIndex;
+        _fileQueryNotice = notice;
         _fileSearchActive = true;
         _fileSearchSupported = true;
       });
@@ -962,6 +980,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
           }
         }
         _items.addAll(page); _offset += page.length + skipped; _more = raw.length == 200;
+        _listQueryNotice = response['query_notice'] as String?;
       } else { _error = '${response['message'] ?? '목록을 불러오지 못했습니다.'}'; _more = false; }
       _loading = false;
     });
@@ -1188,6 +1207,13 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                   key: const ValueKey('tm-offline-roots'), maxLines: 1, overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 12, color: TimemachineColors.of(context).error)),
             ),
+          if (!_unifiedView && !_contentMode && !_relatedMode && (_fileQueryNotice ?? _listQueryNotice) != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+              child: Text(_fileQueryNotice ?? _listQueryNotice!,
+                  key: const ValueKey('tm-query-notice'), maxLines: 2, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: TimemachineColors.of(context).error)),
+            ),
           if (_error != null)
             MaterialBanner(
               content: Text(_error!),
@@ -1211,7 +1237,10 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                 ? Column(children: [if (_contentMode) _contentSearchPanel(), Expanded(child: _contentResultsView())])
                 : (_fileTableView && _fileSearchSupported
                     ? Row(children: [
-                        Expanded(flex: 3, child: _fileSearchTable(_fileSearchActive ? _fileSearchResults : _items)),
+                        Expanded(flex: 3, child: Column(children: [
+                          if (_namesIndexNotice != null) _namesIndexNoticeLine(_namesIndexNotice!),
+                          Expanded(child: _fileSearchTable(_fileSearchActive ? _fileSearchResults : _items)),
+                        ])),
                         if (_selectedContentResult != null || _previewLoading) ...[
                           const VerticalDivider(width: 1),
                           Expanded(flex: 2, child: _contentPreviewPane()),
@@ -1224,6 +1253,26 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     });
   }
 
+
+  /// 파일명 색인을 못 물었는데 0건이면 '없음'으로 보이지 않게 알린다. 결과가 있으면 알리지 않는다.
+  String? get _namesIndexNotice {
+    if (!_fileSearchActive || _fileSearchResults.isNotEmpty) return null;
+    return switch (_fileSearchNamesIndex) {
+      'unavailable' => '파일 이름 색인을 조회하지 못했습니다. 본문 색인에 아직 없는 파일은 빠졌을 수 있습니다. 잠시 뒤 다시 검색해 주세요.',
+      'partial' => '파일 이름 색인을 일부만 조회했습니다. 찾는 파일이 빠졌을 수 있으니 검색어나 기간을 좁혀 다시 검색해 주세요.',
+      _ => null,
+    };
+  }
+
+  Widget _namesIndexNoticeLine(String text) => Padding(
+    key: const ValueKey('tm-names-index-notice'),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    child: Row(children: [
+      const Icon(Icons.info_outline, size: 16),
+      const SizedBox(width: 6),
+      Expanded(child: Text(text)),
+    ]),
+  );
 
   Widget _timelineArea(bool isNarrow, Widget calendar, Widget timeline) => isNarrow
       ? Column(
@@ -1921,7 +1970,11 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         prefixIcon: const Icon(Icons.search),
         suffixIcon: _searchBox.isSearching
             ? const Tooltip(message: '찾는 중', child: Icon(Icons.hourglass_top, key: ValueKey('tm-search-busy'), size: 16))
-            : null,
+            // 파일 이름으로 찾는 화면(이름 찾기·통합 보기)에만 문법 도움말을 둔다.
+            : (_unifiedView || (!_contentMode && !_relatedMode))
+                ? const Tooltip(key: ValueKey('tm-name-syntax-help'), message: _nameSyntaxHelp,
+                    child: Icon(Icons.rule, size: 16))
+                : null,
         hintText: _unifiedView ? '파일명·위계·본문 찾기' : _relatedMode ? '위계 검색' : _contentMode ? '본문 검색' : '이름 찾기',
         isDense: true,
       ),

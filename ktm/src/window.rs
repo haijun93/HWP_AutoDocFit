@@ -2410,6 +2410,10 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
             } else {
                 match u.state.phase {
                     Phase::Searching => ("검색 중…".into(), String::new()),
+                    Phase::Results if kfind_core::name_syntax::has_value_conditions(&u.state.query) => (
+                        format!("문서 {}건", u.rows.len()),
+                        kfind_core::name_syntax::VALUE_GUIDE.into(),
+                    ),
                     Phase::Results if u.unified_session.is_some() => (
                         format!("문서 {}건 · {}쪽", u.rows.len(), u.unified_page + 1),
                         "Ctrl+PgUp 이전 · Ctrl+PgDn 이어보기".into(),
@@ -2423,11 +2427,11 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                     {
                         (
                             QUICK_SEARCH_EMPTY_HINT.into(),
-                            String::new(),
+                            kfind_core::name_syntax::HELP.into(),
                         )
                     }
                     _ if u.state.query.trim().is_empty() => {
-                        ("주제나 검색어를 입력하세요".into(), String::new())
+                        ("주제나 검색어를 입력하세요".into(), kfind_core::name_syntax::HELP.into())
                     }
                     _ => (
                         "2글자부터 바로 검색 · 1글자는 Enter".into(),
@@ -4496,7 +4500,11 @@ pub fn run() -> Result<(), String> {
                                     max_results,
                                 )?;
                                 report_coverage(rows.len());
-                                let terms = q.split_whitespace().map(str::to_owned).collect();
+                                let terms = if kfind_core::name_syntax::uses_name_syntax(&q) {
+                                    ktm::backend::unified::query_terms(&q)
+                                } else {
+                                    q.split_whitespace().map(str::to_owned).collect()
+                                };
                                 return Ok(Answer {
                                     rows,
                                     terms,

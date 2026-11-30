@@ -84,6 +84,9 @@ fn normalize_ext_lists(query: &str) -> String {
 }
 
 pub fn query_terms(query: &str) -> Vec<String> {
+    if kfind_core::name_syntax::uses_name_syntax(query) {
+        return kfind_core::name_syntax::name_highlight_terms(query);
+    }
     let mut terms = Vec::new();
     for group in kfind_core::split_semicolon_groups(query) {
         let syntax = kfind_core::parse_query_syntax(&group);
@@ -129,6 +132,41 @@ pub fn scoped_query(
     parts.join("; ")
 }
 
+/// 공백으로 나누되 따옴표는 남긴다.
+fn quoted_tokens(group: &str) -> Vec<&str> {
+    let mut quoted = false;
+    group
+        .split(|c: char| {
+            quoted ^= c == '"';
+            !quoted && c.is_whitespace()
+        })
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// 확장 문법(QSYNTAX1) 묶음은 낱말을 다시 조립하지 않고 그대로 넘긴다. 날짜 거름(`after:`·`before:`)만 뺀다.
+fn passthrough_group(group: &str, start: &mut Option<i64>, end: &mut Option<i64>) -> String {
+    let group = group.replace(['“', '”'], "\"");
+    let value = |token: &str, prefix: &str, is_after: bool| {
+        token
+            .get(..prefix.len())
+            .filter(|head| head.eq_ignore_ascii_case(prefix))
+            .and_then(|_| kfind_core::parse_query_syntax(token).start_date.filter(|_| is_after)
+                .or_else(|| kfind_core::parse_query_syntax(token).end_date.filter(|_| !is_after)))
+    };
+    let mut kept = Vec::new();
+    for token in quoted_tokens(&group) {
+        if let Some(day) = value(token, "after:", true) {
+            *start = Some(day);
+        } else if let Some(day) = value(token, "before:", false) {
+            *end = Some(day);
+        } else {
+            kept.push(token);
+        }
+    }
+    kept.join(" ")
+}
+
 /// Names use FILETIME metadata and a separate parser; do not send after:/before:
 /// as filename words. Keep quoted groups and exclusions when rebuilding the request.
 pub fn names_query(
@@ -141,24 +179,28 @@ pub fn names_query(
     let mut start = dates.map(|d| d.0);
     let mut end = dates.map(|d| d.1);
     for group in kfind_core::split_semicolon_groups(query) {
-        let syntax = kfind_core::parse_query_syntax(&normalize_ext_lists(&group));
-        // apply_syntax lets an explicit query date override a UI preset too.
-        if syntax.start_date.is_some() {
-            start = syntax.start_date;
-        }
-        if syntax.end_date.is_some() {
-            end = syntax.end_date;
-        }
-        let mut parts = vec![syntax.clean_text];
-        parts.extend(syntax.phrases.into_iter().map(|p| format!("\"{p}\"")));
-        parts.extend(syntax.excludes.into_iter().map(|p| format!("-\"{p}\"")));
-        if let Some(path) = syntax.folder {
-            parts.push(format!("path:\"{path}\""));
-        }
+        let (mut parts, mut types) = if kfind_core::name_syntax::uses_name_syntax(&group) {
+            (vec![passthrough_group(&group, &mut start, &mut end)], Vec::new())
+        } else {
+            let syntax = kfind_core::parse_query_syntax(&normalize_ext_lists(&group));
+            // apply_syntax lets an explicit query date override a UI preset too.
+            if syntax.start_date.is_some() {
+                start = syntax.start_date;
+            }
+            if syntax.end_date.is_some() {
+                end = syntax.end_date;
+            }
+            let mut parts = vec![syntax.clean_text];
+            parts.extend(syntax.phrases.into_iter().map(|p| format!("\"{p}\"")));
+            parts.extend(syntax.excludes.into_iter().map(|p| format!("-\"{p}\"")));
+            if let Some(path) = syntax.folder {
+                parts.push(format!("path:\"{path}\""));
+            }
+            (parts, syntax.file_types.unwrap_or_default())
+        };
         if let Some(path) = folder {
             parts.push(format!("path:\"{path}\""));
         }
-        let mut types = syntax.file_types.unwrap_or_default();
         if let Some(ext) = ext {
             types.extend(kfind_core::parse_ext_term(ext).unwrap_or_default());
         }
@@ -198,7 +240,8 @@ pub fn folder_names_query(
             .file_types
             .is_some_and(|types| !types.is_empty())
     });
-    if typed {
+    // 폴더는 크기를 몰라 `size:` 조건에 맞지 않는다.
+    if typed || kfind_core::name_syntax::has_size_condition(query) {
         return None;
     }
     let (files, _) = names_query(query, dates, folder, None);

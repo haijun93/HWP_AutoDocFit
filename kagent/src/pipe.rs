@@ -183,6 +183,7 @@ pub fn handle(v: &Value) -> Value {
     let hwnd = main_hwnd();
     match v.str("cmd").unwrap_or("") {
         "status" => {
+            crate::halted_now();
             let s = a.store.lock().unwrap();
             let settings = a.settings.lock().unwrap();
             ok(vec![
@@ -210,6 +211,7 @@ pub fn handle(v: &Value) -> Value {
             };
             if text.len() > 1024 * 1024 { return error("메모는 1MB 이하로 입력해 주세요."); }
             let preview = text.lines().next().unwrap_or("").chars().take(160).collect::<String>();
+            crate::halted_now();
             let settings = a.settings.lock().unwrap().clone();
             if settings.halted { return error(&settings.notice); }
             if settings.paused { return error("기록이 일시정지되어 있어 메모를 추가하지 못했습니다."); }
@@ -226,6 +228,7 @@ pub fn handle(v: &Value) -> Value {
         "add_files" => {
             let Some(Value::Arr(paths)) = v.get("paths") else { return error("파일이나 폴더를 끌어 놓아 주세요.") };
             if paths.is_empty() || paths.len() > 100 { return error("한 번에 최대 100개까지 추가할 수 있습니다."); }
+            crate::halted_now();
             let settings = a.settings.lock().unwrap().clone();
             if settings.halted { return error(&settings.notice); }
             if settings.paused { return error("기록이 일시정지되어 있어 항목을 추가하지 못했습니다."); }
@@ -346,6 +349,7 @@ pub fn handle(v: &Value) -> Value {
             ok(vec![])
         }
         "settings_get" => {
+            crate::halted_now();
             // 잠금은 한 번만 잡고 놓은 뒤 다음 잠금을 잡는다.
             let current = a.settings.lock().unwrap().clone();
             ok(vec![("settings", current.to_json()),

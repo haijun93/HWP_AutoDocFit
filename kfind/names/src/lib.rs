@@ -31,7 +31,7 @@ pub use build::Builder;
 #[cfg(windows)]
 pub use live::{LiveTree, Op};
 pub use index::{HeapBreakdown, NONE, Names, RecMap, View, flag};
-pub use query::{Hit, Options, Query, Results, Searcher, Sort, parse};
+pub use query::{Hit, NameTerm, Options, Query, Results, Searcher, Sort, parse};
 pub use seg::NamesSeg;
 pub use source::{Change, ChangeKind, EntryMeta};
 
@@ -47,6 +47,8 @@ pub enum Error {
     Rescan(String),
     /// 질의가 취소되었다.
     Cancelled,
+    /// 지원하지 않거나 읽을 수 없는 검색 문법(사용자에게 보일 안내).
+    Query(String),
 }
 
 impl std::fmt::Display for Error {
@@ -57,6 +59,7 @@ impl std::fmt::Display for Error {
             Error::AccessDenied => write!(f, "access denied (administrator required)"),
             Error::Rescan(s) => write!(f, "rescan needed: {s}"),
             Error::Cancelled => write!(f, "cancelled"),
+            Error::Query(s) => f.write_str(s),
         }
     }
 }

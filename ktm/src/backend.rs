@@ -1146,17 +1146,47 @@ pub fn pipe_names(name: &str, query: &str, sort: &str) -> Result<Vec<Row>> {
     pipe_names_limit(name, query, sort, LIMIT)
 }
 
+/// 지원하지 않는 검색 문법은 서비스에 묻기 전에 알린다(옛 서비스는 낱말로 읽어 0건을 준다).
+fn check_name_syntax(query: &str) -> Result<()> {
+    match kfind_core::name_syntax::name_syntax_error(query) {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// 연관 검색 명령은 확장 문법을 낱말로 읽는다.
+fn check_related_syntax(query: &str) -> Result<()> {
+    check_name_syntax(query)?;
+    if kfind_core::name_syntax::uses_name_syntax(query) {
+        return Err(kfind_core::name_syntax::RELATED_UNSUPPORTED.to_owned());
+    }
+    Ok(())
+}
+
+/// 확장 문법의 답은 그 문법을 아는 서비스(`syntax`)의 것만 쓴다.
+fn require_name_syntax(value: &Value, query: &str) -> Result<()> {
+    use kfind_core::name_syntax::{OUTDATED_SERVICE, SYNTAX_VERSION, uses_name_syntax};
+    if uses_name_syntax(query) && value["result"]["syntax"].as_u64().is_none_or(|v| v < SYNTAX_VERSION) {
+        return Err(OUTDATED_SERVICE.to_owned());
+    }
+    Ok(())
+}
+
 /// QMS-EXPORT: 지정 상한을 반영한 파일명 색인 질의.
 pub fn pipe_names_limit(name: &str, query: &str, sort: &str, limit: usize) -> Result<Vec<Row>> {
+    check_name_syntax(query)?;
     let bytes = pipe_call_with_timeout(
         name,
         &json!({"command":"names_query","id":1,"text":query,"limit":limit,"sort":sort}),
         PIPE_SEARCH_TIMEOUT,
     )?;
-    decode_names(&bytes)
+    let rows = decode_names(&bytes)?;
+    require_name_syntax(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?, query)?;
+    Ok(rows)
 }
 
 pub fn pipe_names_related(name: &str, query: &str, limit: usize) -> Result<Answer> {
+    check_related_syntax(query)?;
     let groups=kfind_core::related_query::parse_related_query(query)?;
     let bytes=pipe_call_with_timeout(name,&json!({"command":"names_related","id":1,"text":query,"limit":limit}),PIPE_SEARCH_TIMEOUT)?;
     let value: Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
@@ -1188,6 +1218,7 @@ fn names_unavailable_message(error: &str) -> String {
 
 /// 새 서비스 명령의 전수 보증을 검증한다. 구 서비스/잘린 응답으로 폴백하지 않는다.
 pub fn pipe_names_snapshot(name: &str, query: &str, sort: &str, related: bool) -> Result<Answer> {
+    if related { check_related_syntax(query)? } else { check_name_syntax(query)? }
     let bytes = pipe_call_with_timeout(name,
         &json!({"command":"names_snapshot","id":1,"text":query,"sort":sort,"related":related}),
         PIPE_SEARCH_TIMEOUT)?;
@@ -1197,6 +1228,9 @@ pub fn pipe_names_snapshot(name: &str, query: &str, sort: &str, related: bool) -
 pub fn decode_names_snapshot(bytes: &[u8], query: &str, related: bool) -> Result<Answer> {
     let mut rows = decode_names(bytes)?;
     let value: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if !related {
+        require_name_syntax(&value, query)?;
+    }
     if value["result"]["complete"] != true
         || value["result"]["total"].as_u64() != Some(rows.len() as u64)
         || (related && value["result"]["related_groups"] != true) {

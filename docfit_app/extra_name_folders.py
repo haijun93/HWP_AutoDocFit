@@ -465,21 +465,26 @@ class ExtraNameFolders:
             return [(f.path, f.entries, f.state == "offline" or (f.state == "scanning" and f.reason in
                      ("unreachable", "timeout", "link"))) for f in self._folders.values()]
 
-    def search(self, words, *, extensions, kinds=None, start=None, end=None, seen_paths=(), limit=500):
+    def search(self, words, *, extensions, kinds=None, start=None, end=None, seen_paths=(), limit=500,
+               query=None):
         """메모리의 목록에서 이름에 낱말이 모두 든 항목. 디스크를 건드리지 않는다.
 
-        ``words``는 NFC·casefold 한 낱말. 반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
+        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)가 확장 문법이면 그 조건으로 거른다.
+        반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
         """
-        if not words:
+        extended = query is not None and query.extended
+        if not (query.searchable if extended else words):
             return [], False
         wanted = {ext for ext in (str(e).lower().lstrip(".") for e in extensions)
                   if not kinds or EXT_KIND.get("." + ext) in kinds}
         seen = {folder_key(p) for p in seen_paths}
-        first, *others = sorted(words, key=len, reverse=True)
+        first, *others = sorted(words, key=len, reverse=True) or [""]
         found = []
         for _, entries, offline in self._snapshot():
             for folded, raw, parent, is_dir, size, mtime in entries:
                 if first not in folded or (others and not all(word in folded for word in others)):
+                    continue
+                if extended and not query.matches(folded, is_dir=is_dir, size=size, mtime=mtime, parent=parent):
                     continue
                 if is_dir:
                     if kinds:

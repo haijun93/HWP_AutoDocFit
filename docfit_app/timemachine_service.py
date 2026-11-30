@@ -20,7 +20,7 @@ import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
-from docfit_core.timemachine import thumbs
+from docfit_core.timemachine import name_query, thumbs
 from docfit_core.path_utils import path_is_within
 from docfit_core.timemachine.content_search import ContentSearchIndex
 from docfit_core.timemachine.search_backend import ModeSearchBackend, RustBackend, SearchBackend, SqliteBackend
@@ -1495,6 +1495,8 @@ class TimemachineService:
         if kinds is not None and (not isinstance(kinds, list) or any(k not in KINDS for k in kinds)):
             raise ValueError("종류 필터를 확인해 주세요.")
         roots = self._usable_roots()
+        if name_query.parse(query).error:      # 0건이 아니라 안내(query_notice)를 보인다.
+            return [], "skipped"
         items = self.content_index.search_files(query, roots=roots, limit=limit, start=start, end=end,
                                                 kinds=kinds)
         names_query = getattr(self.kfind, "names_query", None)
@@ -1511,13 +1513,23 @@ class TimemachineService:
         merged = file_name_index.merge(items, extra, limit)
         return self._with_extra_folders(query, merged, kinds, start, end, limit), state
 
+    @staticmethod
+    def _name_query_notice(query, names_index):
+        """'이름 찾기' 결과에 덧붙일 문법 안내. 없으면 None."""
+        parsed = name_query.parse(query)
+        if parsed.error:
+            return parsed.error
+        if names_index == "outdated":
+            return name_query.OUTDATED_SERVICE
+        return name_query.VALUE_GUIDE if parsed.size or parsed.modified else None
+
     def _with_extra_folders(self, query, items, kinds, start, end, limit):
         """추가 폴더의 메모리 목록을 보탠다. 디스크를 건드리지 않아 끊긴 공유 때문에 멈추지 않는다."""
         if not self._settings.get("extra_name_folders") or not self._settings.get("enabled"):
             return items
-        words = unicodedata.normalize("NFC", str(query or "")).casefold().split()
+        parsed = name_query.parse(query)
         rows, _ = self.extra_folders.search(
-            words, extensions=self._settings["extensions"], kinds=kinds, start=start, end=end,
+            parsed.words, query=parsed, extensions=self._settings["extensions"], kinds=kinds, start=start, end=end,
             seen_paths=[item["path"] for item in items if item.get("path")], limit=limit)
         return file_name_index.merge(items, rows, limit)
 
@@ -1731,7 +1743,11 @@ class TimemachineService:
             items = [{**item, "folder": os.path.dirname(item["path"]),
                       "kind": "folder" if item.get("is_dir") else rules.kind(item["name"]) or ""} if item.get("path") else item
                      for item in items]
-            return {"ok": True, "items": items, "names_index": names_index, **self._extra_status()}
+            result = {"ok": True, "items": items, "names_index": names_index, **self._extra_status()}
+            notice = self._name_query_notice(payload.get("query"), names_index)
+            if notice:
+                result["query_notice"] = notice
+            return result
         if action == "related_search":
             path = payload.get("path")
             query = payload.get("query")
@@ -1788,13 +1804,14 @@ class TimemachineService:
             if not filters["roots"]:
                 return {"ok": True, "items": []}
             filters["extensions"] = self._settings["extensions"]
+            notice = self._name_query_notice(filters["query"], None)
             rows = self.store.range(start, end, **filters, newest_first=newest, limit=limit, offset=offset)
             rows = [row for row in rows if self._path_in_active_root(row["path"], row.get("root"))]
             items = [{"id": row["id"], "name": row["name"], "kind": row["kind"],
                       "size": row["size"], "mtime": row["mtime"], "ctime": row["ctime"],
                       "work_time": row["work_time"], "flags": row["flags"], "cloud": row["cloud"],
                       "folder": os.path.dirname(row["path"])} for row in rows]
-            return {"ok": True, "items": items}
+            return {"ok": True, "items": items, **({"query_notice": notice} if notice else {})}
         if action in ("day_counts", "hour_density"):
             filters = self._filter_args(payload)
             if action == "day_counts":
