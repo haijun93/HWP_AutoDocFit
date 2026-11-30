@@ -176,7 +176,7 @@ class OutlinerService:
                 if path.exists():
                     raise ServiceError('OUTLINER_PAGE_EXISTS', '같은 이름의 페이지가 이미 있습니다.')
                 path.write_text('- \n', encoding='utf-8')
-                return self._load(path.stem)
+                return self._load(path.stem, payload)
             if action == 'rename':
                 source = self._path(payload.get('page'))
                 target = self._path(payload.get('new_name'))
@@ -204,7 +204,7 @@ class OutlinerService:
                         target.rename(source)
                     raise
                 self._rename_history.append({'old': source.stem, 'new': target.stem})
-                loaded = self._load(target.stem)
+                loaded = self._load(target.stem, payload)
                 if update_result:
                     loaded['updated_links'] = update_result.get('count', 0)
                     loaded['affected_files'] = update_result.get('affected_files', [])
@@ -236,7 +236,7 @@ class OutlinerService:
                         target.rename(source)
                     raise
                 self._rename_history.pop()
-                return self._load(target.stem)
+                return self._load(target.stem, payload)
             if action in {'check_delete', 'page_references'}:
                 page_name = payload.get('page')
                 path = self._path(page_name)
@@ -285,13 +285,13 @@ class OutlinerService:
                     raise ServiceError('OUTLINER_PAGE_EXISTS', '같은 이름의 페이지가 이미 있어 복원하지 못했습니다.')
                 shutil.move(str(trash_path), str(original_path))
                 self._trash_history.pop()
-                return self._load(original_path.stem)
+                return self._load(original_path.stem, payload)
             if action == 'daily':
                 from datetime import date
                 filename = self._engine({'id': 'daily', 'op': 'daily_page', 'args': {'date': date.today().isoformat()}})['filename']
-                return self._load(filename)
+                return self._load(filename, payload)
             if action == 'load':
-                return self._load(payload.get('page'))
+                return self._load(payload.get('page'), payload)
             if action == 'save':
                 path = self._path(payload.get('page'))
                 expected = payload.get('version')
@@ -311,6 +311,7 @@ class OutlinerService:
                     raise ServiceError('INVALID_INPUT', '페이지 내용을 확인해 주세요.')
                 args = dict(payload)
                 args.pop('action', None)
+                args.pop('markdown', None)  # 문서 글은 `document` 로 한 번만 보낸다(큰 문서의 전달 시간).
                 if action != 'history':
                     args.pop('page', None)  # history 는 page 로 이력 소속 페이지를 구분한다
                 operation = args.pop('operation', None)
@@ -322,14 +323,17 @@ class OutlinerService:
                 return self._engine({'id': action, 'op': action, 'document': markdown, 'args': args})
             raise ServiceError('INVALID_ACTION', '지원하지 않는 아웃라이너 작업입니다.')
 
-    def _load(self, page_name):
+    def _load(self, page_name, payload=None):
         path = self._path(page_name)
         if not path.exists():
             path.write_text('- \n', encoding='utf-8')
         elif path.stat().st_size == 0:
             # New pages need one editable anchor block for the engine's insert operation.
             path.write_text('- \n', encoding='utf-8')
-        result = self._engine({'id': 'load', 'op': 'load', 'args': {'path': str(path)}})
+        args = {'path': str(path)}
+        if payload and payload.get('slim') is True:  # 화면이 쓰는 블록 필드만 받는다.
+            args['slim'] = True
+        result = self._engine({'id': 'load', 'op': 'load', 'args': args})
         version = self._digest(path)
         self._versions[path.name] = version
         self._recent = [name for name in self._recent if name != path.stem]

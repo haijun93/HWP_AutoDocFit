@@ -135,7 +135,11 @@ class _OutlinerWorkspaceState extends State<OutlinerWorkspace> {
   String _markdown = '';
   String? _version;
   String _message = '';
-  bool _busy = false;
+  final _busyNow = ValueNotifier(false); // 줄의 입력 칸은 이 값만 따로 듣는다.
+  bool get _busy => _busyNow.value;
+  set _busy(bool value) => _busyNow.value = value;
+  // 앞서 만든 블록 줄과 그때 줄에 보인 값([_blockRow]).
+  final Map<Object?, ({Object signature, Widget row})> _rows = {};
   // 명령 처리 중에 누른 Enter·Tab·Backspace·Delete 는 버리지 않고 끝난 뒤 차례로
   // 적용한다(OUTFLASH1·OUTKEYS2·OUTKEYS3).
   // [before] 는 앞 명령과 이 키 사이에 친 글이다.
@@ -258,6 +262,7 @@ class _OutlinerWorkspaceState extends State<OutlinerWorkspace> {
   @override
   void dispose() {
     _search.dispose();
+    _busyNow.dispose();
     for (final controller in _editors.values) {
       controller.dispose();
     }
@@ -268,7 +273,10 @@ class _OutlinerWorkspaceState extends State<OutlinerWorkspace> {
   }
 
   Future<Map> _call(Map payload) async {
-    final raw = await widget.api('outliner', [payload]);
+    // slim: 문서는 화면이 쓰는 블록 필드만 받는다(큰 문서의 전달·해석 시간, OUTPERF1).
+    final raw = await widget.api('outliner', [
+      {...payload, 'slim': true},
+    ]);
     final envelope = raw is Map ? raw : const {};
     if (envelope['ok'] != true) {
       final error = envelope['error'];
@@ -358,6 +366,7 @@ class _OutlinerWorkspaceState extends State<OutlinerWorkspace> {
         .whereType<Map>()
         .toList();
     _shown.clear();
+    _rows.clear();
     _syncEditorsToBlocks(); // 블록 번호는 페이지마다 다시 쓰인다.
   }
 
@@ -1662,6 +1671,164 @@ class _OutlinerWorkspaceState extends State<OutlinerWorkspace> {
     });
   }
 
+  /// 블록 줄. 줄에 보이는 것이 그대로면 앞서 만든 위젯을 다시 써서 Flutter 가 그 줄을 다시 만들지 않게 한다
+  /// (OUTPERF1: 명령마다 보이는 줄 전부를 다시 만드는 시간이 컸다). 처리 중 여부는 [_busyNow] 만 따로 듣고,
+  /// 글은 칸의 컨트롤러가 그린다. 줄 안의 처리기는 번호로 지금 블록을 다시 찾는다.
+  Widget _blockRow(
+    Map block, {
+    required Color? highlighted,
+    required bool indentButtons,
+  }) {
+    final id = block['id'];
+    final text = '${block['text'] ?? ''}';
+    final signature = (
+      indent: block['indent'] as int? ?? 0,
+      folded: block['folded'] == true,
+      status: block['status'] as String?,
+      highlighted: highlighted,
+      readOnly: _selectedIds.isNotEmpty,
+      indentButtons: indentButtons,
+    );
+    final kept = _rows[id];
+    // 칸의 글이 문서 글과 다르면 [_blockField] 가 맞출지 정해야 하므로 새로 만든다.
+    if (kept != null &&
+        kept.signature == signature &&
+        _editors[id]?.text == text) {
+      _shown[id] = text;
+      return kept.row;
+    }
+    final row = Padding(
+      padding: EdgeInsets.only(left: (signature.indent * 24).toDouble()),
+      child: Container(
+        decoration: BoxDecoration(
+          color: highlighted,
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Row(
+          children: [
+            // 처리 중에 누른 줄 단추는 [_settle] 이 버린다. 모양을 바꾸지 않아 줄을 다시 만들지 않는다.
+            IconButton(
+              tooltip: '접기/펼치기',
+              visualDensity: VisualDensity.compact,
+              onPressed: () =>
+                  _onRow(id, (b) => _key('toggle_collapse', block: b)),
+              icon: Icon(
+                signature.folded ? Icons.chevron_right : Icons.expand_more,
+              ),
+            ),
+            Expanded(child: _blockField(id as Object)),
+            IconButton(
+              tooltip: signature.status == 'DONE' ? '완료 해제' : '완료 표시',
+              onPressed: () => _onRow(
+                id,
+                (b) => _setTextAndEdit(
+                  b,
+                  'toggle_status',
+                  _editors[b['id']]?.text ?? '${b['text'] ?? ''}',
+                ),
+              ),
+              icon: Icon(
+                signature.status == 'DONE'
+                    ? Icons.check_box
+                    : signature.status == 'TODO'
+                    ? Icons.check_box_outline_blank
+                    : Icons.task_alt,
+                size: 18,
+              ),
+            ),
+            if (indentButtons) ...[
+              IconButton(
+                tooltip: '들여쓰기',
+                onPressed: () => _onRow(id, (b) => _key('indent', block: b)),
+                icon: const Icon(Icons.keyboard_tab, size: 18),
+              ),
+              IconButton(
+                tooltip: '내어쓰기',
+                onPressed: () => _onRow(id, (b) => _key('outdent', block: b)),
+                icon: const Icon(Icons.format_indent_decrease, size: 18),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+    _rows[id] = (signature: signature, row: row);
+    return row;
+  }
+
+  Map? _blockById(Object? id) {
+    for (final block in _blocks) {
+      if (block['id'] == id) return block;
+    }
+    return null;
+  }
+
+  Widget _blockField(Object id) => Builder(
+    builder: (context) {
+      final block = _blockById(id);
+      if (block == null) return const SizedBox.shrink();
+      final text = '${block['text'] ?? ''}';
+      final controller = _editors.putIfAbsent(id, () {
+        _shown[id] = text;
+        return TextEditingController(text: text);
+      });
+      final focus = _focusNodes.putIfAbsent(id, () {
+        final node = FocusNode();
+        node.addListener(() => _focusChanged(id, node));
+        return node;
+      });
+      // 문서 글이 바뀐 칸만 맞춘다. 저장하지 않은 입력,
+      // 처리 중에 친 글, 곧 커서가 올 칸은 덮지 않는다.
+      if (controller.text == text) {
+        _shown[id] = text;
+      } else if (!focus.hasFocus &&
+          id != _pendingFocus &&
+          !(_busy && id == _base?.id) &&
+          _shown[id] != text) {
+        _shown[id] = text;
+        controller.text = text;
+      }
+      return Focus(
+        onKeyEvent: (node, event) {
+          final current = _blockById(id);
+          return current == null
+              ? KeyEventResult.ignored
+              : _handleKey(current, controller, focus, event);
+        },
+        // 처리 중의 클릭은 커서를 옮겨 친 글의 자리를 흐트러뜨린다.
+        // 무시한 클릭이 '칸 바깥 클릭'이 되어 포커스가 풀리지 않게 영역은 남긴다.
+        child: TapRegion(
+          groupId: EditableText,
+          behavior: HitTestBehavior.opaque,
+          child: ValueListenableBuilder<bool>(
+            valueListenable: _busyNow,
+            builder: (_, busy, child) =>
+                IgnorePointer(ignoring: busy, child: child),
+            child: TextField(
+              key: ValueKey('outliner-block-$id'),
+              controller: controller,
+              focusNode: focus,
+              maxLines: null,
+              keyboardType: TextInputType.multiline,
+              readOnly: _selectedIds.isNotEmpty,
+              inputFormatters: [_pairFormatter],
+              onTap: () {
+                if (_selectedIds.isNotEmpty) {
+                  _clearSelection();
+                }
+              },
+              onChanged: (_) => _updatePopup(id, controller),
+              decoration: const InputDecoration(
+                border: InputBorder.none,
+                isDense: true,
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
   @override
   Widget build(BuildContext context) =>
       LayoutBuilder(builder: (_, size) => _buildPanels(size.maxWidth));
@@ -1957,156 +2124,15 @@ class _OutlinerWorkspaceState extends State<OutlinerWorkspace> {
                   padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
                   children: [
                     for (final block in _visibleBlocks)
-                      Padding(
-                        padding: EdgeInsets.only(
-                          left: ((block['indent'] as int? ?? 0) * 24)
-                              .toDouble(),
-                        ),
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: highlighted.contains(block['id'])
-                                ? Theme.of(context).colorScheme.primaryContainer
-                                : null,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Row(
-                          children: [
-                            IconButton(
-                              tooltip: '접기/펼치기',
-                              visualDensity: VisualDensity.compact,
-                              onPressed: _locked
-                                  ? null
-                                  : () => _onRow(
-                                      block['id'],
-                                      (b) => _key('toggle_collapse', block: b),
-                                    ),
-                              icon: Icon(
-                                block['folded'] == true
-                                    ? Icons.chevron_right
-                                    : Icons.expand_more,
-                              ),
-                            ),
-                            Expanded(
-                              child: Builder(
-                                builder: (context) {
-                                  final id = block['id'];
-                                  final text = '${block['text'] ?? ''}';
-                                  final controller = _editors.putIfAbsent(id, () {
-                                    _shown[id] = text;
-                                    return TextEditingController(text: text);
-                                  });
-                                  final focus = _focusNodes.putIfAbsent(id, () {
-                                    final node = FocusNode();
-                                    node.addListener(
-                                      () => _focusChanged(id, node),
-                                    );
-                                    return node;
-                                  });
-                                  // 문서 글이 바뀐 칸만 맞춘다. 저장하지 않은 입력,
-                                  // 처리 중에 친 글, 곧 커서가 올 칸은 덮지 않는다.
-                                  if (controller.text == text) {
-                                    _shown[id] = text;
-                                  } else if (!focus.hasFocus &&
-                                      id != _pendingFocus &&
-                                      !(_busy && id == _base?.id) &&
-                                      _shown[id] != text) {
-                                    _shown[id] = text;
-                                    controller.text = text;
-                                  }
-                                  return Focus(
-                                    onKeyEvent: (node, event) => _handleKey(
-                                      block,
-                                      controller,
-                                      focus,
-                                      event,
-                                    ),
-                                    // 처리 중의 클릭은 커서를 옮겨 친 글의 자리를 흐트러뜨린다.
-                                    // 무시한 클릭이 '칸 바깥 클릭'이 되어 포커스가 풀리지 않게 영역은 남긴다.
-                                    child: TapRegion(
-                                      groupId: EditableText,
-                                      behavior: HitTestBehavior.opaque,
-                                      child: IgnorePointer(
-                                        ignoring: _busy,
-                                        child: TextField(
-                                          key: ValueKey('outliner-block-$id'),
-                                          controller: controller,
-                                          focusNode: focus,
-                                          maxLines: null,
-                                          keyboardType: TextInputType.multiline,
-                                          readOnly: _selectedIds.isNotEmpty,
-                                          inputFormatters: [_pairFormatter],
-                                          onTap: () {
-                                            if (_selectedIds.isNotEmpty) {
-                                              _clearSelection();
-                                            }
-                                          },
-                                          onChanged: (_) =>
-                                              _updatePopup(id, controller),
-                                          decoration: const InputDecoration(
-                                            border: InputBorder.none,
-                                            isDense: true,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                            IconButton(
-                              tooltip: block['status'] == 'DONE'
-                                  ? '완료 해제'
-                                  : '완료 표시',
-                              onPressed: _locked
-                                  ? null
-                                  : () => _onRow(
-                                      block['id'],
-                                      (b) => _setTextAndEdit(
-                                        b,
-                                        'toggle_status',
-                                        _editors[b['id']]?.text ??
-                                            '${b['text'] ?? ''}',
-                                      ),
-                                    ),
-                              icon: Icon(
-                                block['status'] == 'DONE'
-                                    ? Icons.check_box
-                                    : block['status'] == 'TODO'
-                                    ? Icons.check_box_outline_blank
-                                    : Icons.task_alt,
-                                size: 18,
-                              ),
-                            ),
-                            // 아주 좁은 줄에서는 글 칸을 남긴다(Tab·Shift+Tab 은 그대로).
-                            if (rowSpace - (block['indent'] as int? ?? 0) * 24 >=
-                                _minRowForIndentButtons) ...[
-                            IconButton(
-                              tooltip: '들여쓰기',
-                              onPressed: _locked
-                                  ? null
-                                  : () => _onRow(
-                                      block['id'],
-                                      (b) => _key('indent', block: b),
-                                    ),
-                              icon: const Icon(Icons.keyboard_tab, size: 18),
-                            ),
-                            IconButton(
-                              tooltip: '내어쓰기',
-                              onPressed: _locked
-                                  ? null
-                                  : () => _onRow(
-                                      block['id'],
-                                      (b) => _key('outdent', block: b),
-                                    ),
-                              icon: const Icon(
-                                Icons.format_indent_decrease,
-                                size: 18,
-                              ),
-                            ),
-                            ],
-                          ],
-                          ),
-                        ),
+                      _blockRow(
+                        block,
+                        highlighted: highlighted.contains(block['id'])
+                            ? Theme.of(context).colorScheme.primaryContainer
+                            : null,
+                        // 아주 좁은 줄에서는 글 칸을 남긴다(Tab·Shift+Tab 은 그대로).
+                        indentButtons:
+                            rowSpace - (block['indent'] as int? ?? 0) * 24 >=
+                            _minRowForIndentButtons,
                       ),
                     for (final (i, candidate) in candidates.indexed)
                       keepEditorFocus(

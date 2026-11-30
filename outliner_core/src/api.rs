@@ -1,7 +1,7 @@
 use crate::{
     apply_key, backlinks, collect_markdown_files, daily_page, edit_many, edit_with_offset, journal_date, journal_list,
     journal_name, journal_relative, normalize_journal_name, parse, query, rename_page_in_files,
-    resolve_block_ref, save_atomic_checked, search, serialize, update_page_links_text,
+    resolve_block_ref, save_atomic_checked, search, serialize, update_page_links_text, Document,
     KeyInput, OutlinerError, UndoHistory,
 };
 use serde_json::{json, Value};
@@ -16,6 +16,32 @@ fn history_from(args: &Value) -> Result<UndoHistory, OutlinerError> {
         Some(value) => serde_json::from_value(value.clone())
             .map_err(|error| OutlinerError::Invalid(format!("args.history 형식 오류: {error}"))),
     }
+}
+
+/// `args.slim` 이면 화면이 쓰는 블록 필드만 담는다(큰 문서의 응답 전달 시간, OUTPERF1).
+/// 거짓·빈 값(`folded`·`status`·`page_links`)은 뺀다. 마크다운과 저장 내용에는 영향이 없다.
+fn document_value(document: &Document, slim: bool) -> Value {
+    if !slim {
+        return json!(document);
+    }
+    let blocks: Vec<Value> = document
+        .blocks
+        .iter()
+        .map(|block| {
+            let mut one = json!({"id": block.id, "text": block.text, "indent": block.indent});
+            if block.folded {
+                one["folded"] = json!(true);
+            }
+            if let Some(status) = &block.status {
+                one["status"] = json!(status);
+            }
+            if !block.page_links.is_empty() {
+                one["page_links"] = json!(block.page_links);
+            }
+            one
+        })
+        .collect();
+    json!({ "blocks": blocks })
 }
 
 fn history_value(history: &UndoHistory) -> Result<Value, OutlinerError> {
@@ -38,6 +64,7 @@ pub fn handle_request(value: Value) -> Value {
     let args = object.get("args").cloned().unwrap_or(Value::Null);
     let path_arg = args.get("path").and_then(Value::as_str);
     let document_text = object.get("document").and_then(Value::as_str).unwrap_or("");
+    let slim = args["slim"].as_bool().unwrap_or(false);
     let result: Result<Value, OutlinerError> = (|| match operation {
         "daily_page" => Ok(json!({"filename": daily_page(args["date"].as_str().unwrap_or(""))?})),
         "journal_name" => {
@@ -66,7 +93,7 @@ pub fn handle_request(value: Value) -> Value {
         }
         "query" => {
             let expression = args["query"].as_str().unwrap_or("");
-            let pages: Vec<(String, crate::Document)> = if let Some(items) =
+            let pages: Vec<(String, Document)> = if let Some(items) =
                 args["pages"].as_array()
             {
                 items
@@ -87,7 +114,7 @@ pub fn handle_request(value: Value) -> Value {
                     parse(document_text)?,
                 )]
             };
-            let refs: Vec<(&str, &crate::Document)> =
+            let refs: Vec<(&str, &Document)> =
                 pages.iter().map(|(n, d)| (n.as_str(), d)).collect();
             Ok(json!({"results":query(refs,expression)?}))
         }
@@ -97,7 +124,7 @@ pub fn handle_request(value: Value) -> Value {
             let content =
                 fs::read_to_string(path).map_err(|error| OutlinerError::Io(error.to_string()))?;
             let document = parse(&content)?;
-            Ok(json!({"document": document, "markdown": content}))
+            Ok(json!({"document": document_value(&document, slim), "markdown": content}))
         }
         "save" => {
             let path =
@@ -110,8 +137,7 @@ pub fn handle_request(value: Value) -> Value {
             )?;
             Ok(json!({"path": path, "saved": true}))
         }
-        "parse" => Ok(serde_json::to_value(parse(document_text)?)
-            .map_err(|error| OutlinerError::Invalid(error.to_string()))?),
+        "parse" => Ok(document_value(&parse(document_text)?, slim)),
         "serialize" => Ok(json!({"markdown": serialize(&parse(document_text)?)})),
         "edit" => {
             let mut document = parse(document_text)?;
@@ -133,7 +159,8 @@ pub fn handle_request(value: Value) -> Value {
             } else {
                 edit_with_offset(&mut document, action, block_id, args["text"].as_str(), offset)?;
             }
-            let mut result = json!({"markdown": serialize(&document), "document": document});
+            let mut result =
+                json!({"markdown": serialize(&document), "document": document_value(&document, slim)});
             // 선택 사항: args.history 가 있으면 이 편집 직전 문서를 되돌리기 단계로 기록해 돌려준다(없으면 구버전과 같다).
             if args.get("history").is_some_and(|value| !value.is_null()) {
                 let mut history = history_from(&args)?;
@@ -149,7 +176,7 @@ pub fn handle_request(value: Value) -> Value {
                 .map_err(|error| OutlinerError::Invalid(format!("key 인자 형식 오류: {error}")))?;
             let out = apply_key(&parse(document_text)?, &input)?;
             Ok(json!({
-                "markdown": out.markdown, "document": out.document,
+                "markdown": out.markdown, "document": document_value(&out.document, slim),
                 "handled": out.handled, "changed": out.changed, "cursor": out.cursor,
                 "selection": out.selection, "folded": out.folded,
                 "note": out.note, "clipboard": out.clipboard,
@@ -197,8 +224,7 @@ pub fn handle_request(value: Value) -> Value {
                 "markdown": markdown,
             });
             if changed {
-                result["document"] = serde_json::to_value(parse(&markdown)?)
-                    .map_err(|error| OutlinerError::Invalid(error.to_string()))?;
+                result["document"] = document_value(&parse(&markdown)?, slim);
             }
             Ok(result)
         }
@@ -255,7 +281,7 @@ pub fn handle_request(value: Value) -> Value {
             document.edited = true;
             let mut result = json!({
                 "markdown": serialize(&document),
-                "document": document,
+                "document": document_value(&document, slim),
                 "inserted": ref_text,
                 "block_id": block_id
             });
