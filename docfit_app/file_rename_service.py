@@ -18,6 +18,7 @@ from pathlib import Path
 
 from docfit_core.file_rename import (Entry, History, PlanStaleError, RuleError, build_plan, execute_plan,
                                      natural_key, undo, validate_rules)
+from docfit_app import kept_json
 from docfit_core.file_rename.check import EXECUTABLE_EXTS, LONG_PATH_WARN, MAX_PATH, _mark_conflicts, _plan_id, invalid_name_reason
 
 MAX_ENTRIES = 10000
@@ -547,15 +548,23 @@ class FileRenameService:
         rules = self._rules_payload(imported.get("rules"))
         return self._change_rulesets(lambda data: self._put_ruleset(data, name, rules))
 
-    def replace_mru(self, action, payload):
+    @staticmethod
+    def _save_kept(path, value, state):
+        """저장하지 못해도 이번 화면은 그대로 쓰게 하고, 응답에만 알린다."""
         try:
-            values = json.loads(self._mru_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            values = []
-        if not isinstance(values, list):
-            values = []
-        values = [v for v in values if isinstance(v, dict) and isinstance(v.get("find"), str)
-                  and isinstance(v.get("to"), str)][:10]
+            kept_json.write(path, value, state=state, indent=1)
+        except OSError:
+            return dict(saved=False, warning=f"{path.name} 파일을 읽거나 쓰지 못해 저장하지 않았습니다.")
+        return {}
+
+    def replace_mru(self, action, payload):
+        stored, state = kept_json.read(self._mru_path)
+        values = [v for v in stored if isinstance(v, dict) and isinstance(v.get("find"), str)
+                  and isinstance(v.get("to"), str)] if isinstance(stored, list) else []
+        # 목록이 아니거나 못 쓰는 항목이 섞였으면 저장 전에 사본을 남긴다.
+        if state == kept_json.OK and (not isinstance(stored, list) or len(values) != len(stored)):
+            state = kept_json.DAMAGED
+        values = values[:10]
         if action == "replace_mru_list":
             return dict(ok=True, values=values)
         find, to = payload.get("find"), payload.get("to")
@@ -565,17 +574,14 @@ class FileRenameService:
         values = [v for v in values if v != pair]
         values.insert(0, pair)
         values = values[:10]
-        self.folder.mkdir(parents=True, exist_ok=True)
-        self._mru_path.write_text(json.dumps(values, ensure_ascii=False, indent=1), encoding="utf-8")
-        return dict(ok=True, values=values)
+        return dict(ok=True, values=values, **self._save_kept(self._mru_path, values, state))
 
     def date_options(self, action, payload):
         defaults = {"position": "none", "format": "YYYY.MM.DD", "delimiter": "_"}
-        try:
-            data = json.loads(self._date_options_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
+        data, state = kept_json.read(self._date_options_path)
         if not isinstance(data, dict):
+            if state == kept_json.OK:
+                state = kept_json.DAMAGED
             data = {}
         if action == "date_options_get":
             res = dict(defaults)
@@ -586,9 +592,7 @@ class FileRenameService:
         for k in ("position", "format", "delimiter"):
             if k in payload and isinstance(payload[k], str):
                 data[k] = payload[k]
-        self.folder.mkdir(parents=True, exist_ok=True)
-        self._date_options_path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        return dict(ok=True, options=data)
+        return dict(ok=True, options=data, **self._save_kept(self._date_options_path, data, state))
 
     @staticmethod
     def set_sendto(enabled, *, sendto_dir=None, executable=None, shortcut_factory=None):

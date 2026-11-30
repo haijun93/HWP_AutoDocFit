@@ -104,6 +104,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   List<TimemachineItem> _fileSearchResults = [];
   bool _fileSearchActive = false;
   bool _fileSearchSupported = true;
+  String? _fileSearchNamesIndex;
   int _fileSearchRevision = 0;
   String _fileSortColumn = 'name';
   bool _fileSortAscending = true;
@@ -568,8 +569,10 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     }
     try {
       final roots = _settings?['roots'];
+      String? namesIndex;
       final results = await _api.fileSearch(
         query,
+        onNamesIndex: (state) => namesIndex = state,
         kinds: _selectedKinds.isEmpty ? null : _selectedKinds.toList(),
         roots: roots is List ? roots.map((e) => '$e').toList() : null,
         start: _start == null ? null : _start!.millisecondsSinceEpoch / 1000,
@@ -578,6 +581,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
       if (!mounted || rev != _fileSearchRevision) return;
       setState(() {
         _fileSearchResults = results;
+        _fileSearchNamesIndex = namesIndex;
         _fileSearchActive = true;
         _fileSearchSupported = true;
       });
@@ -1211,7 +1215,10 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                 ? Column(children: [if (_contentMode) _contentSearchPanel(), Expanded(child: _contentResultsView())])
                 : (_fileTableView && _fileSearchSupported
                     ? Row(children: [
-                        Expanded(flex: 3, child: _fileSearchTable(_fileSearchActive ? _fileSearchResults : _items)),
+                        Expanded(flex: 3, child: Column(children: [
+                          if (_namesIndexNotice != null) _namesIndexNoticeLine(_namesIndexNotice!),
+                          Expanded(child: _fileSearchTable(_fileSearchActive ? _fileSearchResults : _items)),
+                        ])),
                         if (_selectedContentResult != null || _previewLoading) ...[
                           const VerticalDivider(width: 1),
                           Expanded(flex: 2, child: _contentPreviewPane()),
@@ -1224,6 +1231,26 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     });
   }
 
+
+  /// 파일명 색인을 못 물었는데 0건이면 '없음'으로 보이지 않게 알린다. 결과가 있으면 알리지 않는다.
+  String? get _namesIndexNotice {
+    if (!_fileSearchActive || _fileSearchResults.isNotEmpty) return null;
+    return switch (_fileSearchNamesIndex) {
+      'unavailable' => '파일 이름 색인을 조회하지 못했습니다. 본문 색인에 아직 없는 파일은 빠졌을 수 있습니다. 잠시 뒤 다시 검색해 주세요.',
+      'partial' => '파일 이름 색인을 일부만 조회했습니다. 찾는 파일이 빠졌을 수 있으니 검색어나 기간을 좁혀 다시 검색해 주세요.',
+      _ => null,
+    };
+  }
+
+  Widget _namesIndexNoticeLine(String text) => Padding(
+    key: const ValueKey('tm-names-index-notice'),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+    child: Row(children: [
+      const Icon(Icons.info_outline, size: 16),
+      const SizedBox(width: 6),
+      Expanded(child: Text(text)),
+    ]),
+  );
 
   Widget _timelineArea(bool isNarrow, Widget calendar, Widget timeline) => isNarrow
       ? Column(

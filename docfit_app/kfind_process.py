@@ -12,7 +12,6 @@
 """
 from __future__ import annotations
 
-import json
 import logging
 import os
 import subprocess
@@ -20,6 +19,8 @@ import sys
 import threading
 import time
 from pathlib import Path
+
+from docfit_app import kept_json
 
 logger = logging.getLogger(__name__)
 
@@ -52,10 +53,7 @@ def settings_path() -> Path:
 
 def get_fallback_mode() -> str | None:
     """저장된 대체 방식("user"·"task"). 기록이 없거나 읽을 수 없으면 None."""
-    try:
-        data = json.loads(settings_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
+    data, _state = kept_json.read(settings_path())
     mode = data.get("fallback") if isinstance(data, dict) else None
     return mode if mode in FALLBACK_MODES else None
 
@@ -64,17 +62,13 @@ def set_fallback_mode(mode: str) -> None:
     if mode not in FALLBACK_MODES:
         raise ValueError(f"지원하지 않는 대체 방식: {mode}")
     path = settings_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            data = {}
-    except (OSError, ValueError):
+    data, state = kept_json.read(path)
+    if not isinstance(data, dict):
+        if state == kept_json.OK:
+            state = kept_json.DAMAGED
         data = {}
     data["fallback"] = mode
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, path)
+    kept_json.write(path, data, state=state)  # 못 연 파일은 덮지 않고 OSError
 
 
 def search_engine_setting() -> str:
