@@ -14,9 +14,12 @@
 //! - Q-F3(사용자 결정 2026-11-14): 구분 기호를 빼고 비교하는 넓은 일치는 그대로 두고, 관련도 순에서는 입력한 글자
 //!   그대로(대소문자만 무시) 이름에 들어 있는 항목을 앞에 둔다("예산_집행" → `예산_집행.hwp`가 `예산집행.hwp`보다 앞).
 //! - Q-F2: 크기 순(큰 것 먼저)·날짜 순(최근 먼저). 모르는 값(폴더 크기, MFT 열거 원천)은 맨 뒤.
+//! - QSYNTAX1: 와일드카드·`(a|b)`·`size:`·`dm:`와 지원하지 않는 문법 안내는 `kfind_core::name_syntax`.
+//!   안내가 있는 질의는 0건 대신 `Error::Query`를 돌려준다.
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use kfind_core::name_syntax::{Alt, Item, SIZE_MAX, parse_name_syntax};
 use memchr::memmem::Finder;
 use rayon::prelude::*;
 
@@ -51,6 +54,27 @@ pub struct Query {
     pub not_symbols: Vec<String>,
     /// 조상 폴더 이름에 글자 그대로 들어 있어야 하는 기호 낱말(각각 어떤 조상이든).
     pub path_symbols: Vec<String>,
+    /// 묶음마다 하나라도 맞아야 한다(와일드카드·`a|b`).
+    pub any: Vec<Vec<NameTerm>>,
+    /// 이름이 맞으면 빼는 와일드카드 무늬(NFC·소문자).
+    pub not_wild: Vec<String>,
+    /// 파일 크기 [lo, hi]. 크기를 모르는 항목·폴더는 맞지 않는다.
+    pub size: Option<(u64, u64)>,
+    /// 고친 시각 [lo, hi)(FILETIME). 모르는 항목은 맞지 않는다.
+    pub modified: Option<(i64, i64)>,
+    /// 지원하지 않거나 읽을 수 없는 문법 안내.
+    pub error: Option<String>,
+}
+
+/// `또는`·와일드카드의 한 갈래(비교 꼴).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NameTerm {
+    /// 비교형 낱말.
+    Word(Vec<u8>),
+    /// 기호 낱말.
+    Symbol(String),
+    /// 이름 전체와 맞추는 `*`·`?` 무늬.
+    Wild(String),
 }
 
 impl Query {
@@ -63,34 +87,16 @@ impl Query {
             && self.not_symbols.is_empty()
             && self.path_symbols.is_empty()
             && self.kind == Kind::Any
+            && self.any.is_empty()
+            && self.not_wild.is_empty()
+            && self.size.is_none()
+            && self.modified.is_none()
+            && self.error.is_none()
     }
 }
 
 fn fold_b(s: &str) -> Vec<u8> {
     kfind_core::fold(s).into_bytes()
-}
-
-fn tokenize(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    for c in text.chars() {
-        if c == '"' {
-            quoted = !quoted;
-            continue;
-        }
-        if c.is_whitespace() && !quoted {
-            if !cur.is_empty() {
-                out.push(std::mem::take(&mut cur));
-            }
-            continue;
-        }
-        cur.push(c);
-    }
-    if !cur.is_empty() {
-        out.push(cur);
-    }
-    out
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, p: &str) -> Option<&'a str> {
@@ -126,12 +132,72 @@ fn push_path(q: &mut Query, part: &str) {
     }
 }
 
-/// 질의 글 → `Query`.
+/// 갈래 낱말 → 비교 꼴. 조건이 될 수 없으면 None.
+fn name_term(alt: &Alt) -> Option<NameTerm> {
+    match alt {
+        Alt::Wild(w) => Some(NameTerm::Wild(literal_form(w))),
+        Alt::Word(w) => {
+            let f = fold_b(w);
+            if f.is_empty() { symbol(w).map(NameTerm::Symbol) } else { Some(NameTerm::Word(f)) }
+        }
+    }
+}
+
+/// 질의 글 → `Query`. `dm:`의 '오늘'은 지금 지역 날짜.
 pub fn parse(text: &str) -> Query {
+    parse_at(text, local::today())
+}
+
+/// `today`(년, 월, 일)를 오늘로 보고 해석한다.
+pub fn parse_at(text: &str, today: (i64, u32, u32)) -> Query {
     let mut q = Query::default();
     // `-`·`!` 하나짜리 낱말은 다 읽은 뒤에 정한다.
     let mut lone = Vec::new();
-    for t in tokenize(text) {
+    for item in parse_name_syntax(text, today) {
+        let t = match item {
+            Item::Plain(t) => t,
+            Item::Any { alts, negate: false } => {
+                let group: Vec<NameTerm> = alts.iter().filter_map(name_term).collect();
+                if !group.is_empty() {
+                    q.any.push(group);
+                }
+                continue;
+            }
+            Item::Any { alts, negate: true } => {
+                for term in alts.iter().filter_map(name_term) {
+                    match term {
+                        NameTerm::Word(w) => q.not.push(w),
+                        NameTerm::Symbol(s) => q.not_symbols.push(s),
+                        NameTerm::Wild(w) => q.not_wild.push(w),
+                    }
+                }
+                continue;
+            }
+            Item::Dirs(dirs) => {
+                for d in &dirs {
+                    push_path(&mut q, d);
+                }
+                continue;
+            }
+            Item::Size(lo, hi) => {
+                let (a, b) = q.size.unwrap_or((0, SIZE_MAX));
+                q.size = Some((a.max(lo), b.min(hi)));
+                continue;
+            }
+            Item::Modified(start, end) => {
+                // 양 끝 값은 '모르는 시각'(i64::MIN)을 넣지 않는 범위.
+                let (a, b) = q.modified.unwrap_or((i64::MIN + 1, i64::MAX));
+                q.modified = Some((
+                    a.max(start.map_or(i64::MIN + 1, local::day_start)),
+                    b.min(end.map_or(i64::MAX, local::day_start)),
+                ));
+                continue;
+            }
+            Item::Error(e) => {
+                q.error.get_or_insert(e);
+                continue;
+            }
+        };
         if let Some(r) = strip_prefix_ci(&t, "ext:") {
             for e in r.split([';', ',', '|']) {
                 let f = fold_b(e.trim_start_matches('.'));
@@ -208,11 +274,16 @@ pub fn split_groups(text: &str) -> Vec<String> {
 /// 질의 글 → `;` 로 나눈 묶음별 `Query`(빈 묶음은 버림). 모두 비면 빈 질의 하나.
 /// 묶음이 하나뿐이면 `vec![parse(text)]` 와 같다.
 pub fn parse_groups(text: &str) -> Vec<Query> {
+    parse_groups_at(text, local::today())
+}
+
+/// `parse_groups`에 오늘 날짜를 준 것.
+pub fn parse_groups_at(text: &str, today: (i64, u32, u32)) -> Vec<Query> {
     let parts = split_groups(text);
     if parts.len() == 1 {
-        return vec![parse(&parts[0])];
+        return vec![parse_at(&parts[0], today)];
     }
-    let mut out: Vec<Query> = parts.iter().map(|g| parse(g)).filter(|q| !q.is_empty()).collect();
+    let mut out: Vec<Query> = parts.iter().map(|g| parse_at(g, today)).filter(|q| !q.is_empty()).collect();
     if out.is_empty() {
         out.push(Query::default());
     }
@@ -465,6 +536,82 @@ fn symbol_path_ranges(v: &View, s: &Symbol, threads_ok: bool) -> Ranges {
     normalize(found)
 }
 
+// ───────────── 와일드카드·또는 ─────────────
+
+/// 이름 전체가 무늬에 맞는가. 무늬는 NFC·소문자, 이름은 ASCII면 대소문자를 여기서 무시한다. `?`는 글자 하나.
+fn glob(pattern: &[u8], name: &[u8]) -> bool {
+    // 다음 글자의 첫 바이트.
+    let step = |i: usize| i + 1 + name[i + 1..].iter().take_while(|&&b| b & 0xC0 == 0x80).count();
+    let (mut p, mut n) = (0, 0);
+    // 마지막 `*` 다음 무늬 위치와, 그 `*`가 지금까지 삼킨 이름 위치.
+    let mut back: Option<(usize, usize)> = None;
+    while n < name.len() {
+        match pattern.get(p) {
+            Some(b'*') => {
+                back = Some((p + 1, n));
+                p += 1;
+            }
+            Some(b'?') => {
+                p += 1;
+                n = step(n);
+            }
+            Some(&c) if c == name[n].to_ascii_lowercase() => {
+                p += 1;
+                n += 1;
+            }
+            _ => match back {
+                Some((bp, bn)) => {
+                    let next = step(bn);
+                    back = Some((bp, next));
+                    p = bp;
+                    n = next;
+                }
+                None => return false,
+            },
+        }
+    }
+    pattern[p..].iter().all(|&c| c == b'*')
+}
+
+fn wild_match(pattern: &str, name: &str) -> bool {
+    // ASCII·완성형 한글뿐인 이름은 이미 NFC이고 ASCII 말고는 대소문자가 없어 사본을 만들지 않는다.
+    if name.chars().all(|c| c.is_ascii() || matches!(c, '\u{ac00}'..='\u{d7a3}')) {
+        glob(pattern.as_bytes(), name.as_bytes())
+    } else {
+        glob(pattern.as_bytes(), literal_form(name).as_bytes())
+    }
+}
+
+/// 무늬에 반드시 들어 있는 가장 긴 조각의 비교형(후보 좁히기용). 없으면 빈 값.
+fn wild_hint(pattern: &str) -> Vec<u8> {
+    pattern.split(['*', '?']).map(fold_b).max_by_key(|f| f.len()).unwrap_or_default()
+}
+
+enum Term<'q> {
+    Word(Finder<'q>),
+    Symbol(Symbol<'q>),
+    Wild(&'q str),
+}
+
+impl<'q> Term<'q> {
+    fn new(t: &'q NameTerm) -> Term<'q> {
+        match t {
+            NameTerm::Word(w) => Term::Word(Finder::new(w.as_slice())),
+            NameTerm::Symbol(s) => Term::Symbol(Symbol::new(s)),
+            NameTerm::Wild(w) => Term::Wild(w),
+        }
+    }
+
+    #[inline]
+    fn matches(&self, v: &View, i: u32) -> bool {
+        match self {
+            Term::Word(f) => f.find(v.fold_of(i)).is_some(),
+            Term::Symbol(s) => s.in_name(v.name_of(i)),
+            Term::Wild(w) => wild_match(w, v.name_of(i)),
+        }
+    }
+}
+
 // ───────────── 실행 ─────────────
 
 struct Plan<'q> {
@@ -479,6 +626,12 @@ struct Plan<'q> {
     symbols: Vec<Symbol<'q>>,
     not_symbols: Vec<Symbol<'q>>,
     path_symbols: Vec<Symbol<'q>>,
+    /// 아래 네 조건 가운데 하나라도 있는가(없는 질의는 이 확인을 건너뛴다).
+    extended: bool,
+    any: Vec<Vec<Term<'q>>>,
+    not_wild: &'q [String],
+    size: Option<(u64, u64)>,
+    modified: Option<(i64, i64)>,
     ext_ok: Option<Vec<bool>>,
     ext_words: &'q [Vec<u8>],
     literal: &'q [String],
@@ -639,10 +792,28 @@ impl<'q> Plan<'q> {
                 return false;
             }
         }
+        if self.extended && !(self.accept_values(v, i, fl) && self.accept_names(v, i)) {
+            return false;
+        }
         if check_path && self.walk && (self.walk_all || i >= v.base_len) && !self.walk_ok(v, i) {
             return false;
         }
         true
+    }
+
+    /// 크기·날짜 조건.
+    #[inline(never)]
+    fn accept_values(&self, v: &View, i: u32, fl: u8) -> bool {
+        // 상한 `hi`는 모르는 크기(SIZE_UNKNOWN)보다 작고, 하한 날짜는 모르는 시각(TIME_UNKNOWN)보다 크다.
+        self.size.is_none_or(|(lo, hi)| fl & flag::DIR == 0 && (lo..=hi).contains(&v.size[i as usize]))
+            && self.modified.is_none_or(|(lo, hi)| (lo..hi).contains(&v.mtime[i as usize]))
+    }
+
+    /// 또는·와일드카드 조건.
+    #[inline(never)]
+    fn accept_names(&self, v: &View, i: u32) -> bool {
+        self.any.iter().all(|g| g.iter().any(|t| t.matches(v, i)))
+            && !self.not_wild.iter().any(|w| wild_match(w, v.name_of(i)))
     }
 
     /// 부모 사슬로 경로 조건·제외 폴더 확인.
@@ -891,7 +1062,11 @@ fn merge(
     (total, all.into_iter().map(|c| c.1).collect(), ids)
 }
 
-fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]]) -> Plan<'q> {
+fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]], hints: &'q [Vec<u8>]) -> Plan<'q> {
+    // 와일드카드의 고정 조각도 후보를 좁히는 낱말이다(순위에는 쓰지 않는다).
+    let mut needed = reduced.to_vec();
+    needed.extend(hints.iter().map(|h| h.as_slice()));
+    let reduced = needed.as_slice();
     // 1차 낱말: 가장 긴 것(대개 가장 드묾).
     let pi = (0..reduced.len()).max_by_key(|&k| (reduced[k].len(), std::cmp::Reverse(k)));
     let primary = pi.map(|k| Finder::new(reduced[k]));
@@ -954,6 +1129,11 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]]) -> Pla
         symbols: Symbol::list(&q.symbols),
         not_symbols: Symbol::list(&q.not_symbols),
         path_symbols,
+        extended: !q.any.is_empty() || !q.not_wild.is_empty() || q.size.is_some() || q.modified.is_some(),
+        any: q.any.iter().map(|g| g.iter().map(Term::new).collect()).collect(),
+        not_wild: &q.not_wild,
+        size: q.size,
+        modified: q.modified,
         ext_ok,
         ext_words: &q.exts,
         literal: &q.literal,
@@ -976,8 +1156,17 @@ fn run(
     collect: bool,
     full_verify: bool,
 ) -> Result<(usize, Vec<u32>, Vec<u32>)> {
+    check(q)?;
     let reduced = reduce_words(&q.words);
-    let p = plan(v, q, opts, &reduced);
+    let hints: Vec<Vec<u8>> = q
+        .any
+        .iter()
+        .filter_map(|g| match g.as_slice() {
+            [NameTerm::Wild(w)] => Some(wild_hint(w)).filter(|h| !h.is_empty()),
+            _ => None,
+        })
+        .collect();
+    let p = plan(v, q, opts, &reduced, &hints);
     let cancel = opts.cancel.as_deref();
     let threads = rayon::current_num_threads().max(1);
     if let Some(c) = cands {
@@ -1019,6 +1208,13 @@ fn run(
     Ok(merge(v, outs, opts.limit, opts.sort, collect))
 }
 
+fn check(q: &Query) -> Result<()> {
+    match &q.error {
+        Some(e) => Err(Error::Query(e.clone())),
+        None => Ok(()),
+    }
+}
+
 /// 한 번 질의(앞 결과를 쓰지 않음).
 pub fn search(v: &View, q: &Query, opts: &Options) -> Result<Results> {
     let (total, top, _) = run(v, q, opts, None, false, false)?;
@@ -1053,13 +1249,23 @@ pub fn search_related(v: &View, text: &str, opts: &Options) -> Result<Results> {
 
 /// 묶음이 얼마나 희소(결과가 적을)해 보이는가: 1차 낱말 길이 > 확장자 > 경로 조건 > 낱말 수.
 fn sparsity(q: &Query) -> (usize, bool, usize, usize) {
-    let longest = q.words.iter().map(|w| w.len()).max().unwrap_or(0);
+    let wild = q.any.iter().filter_map(|g| match g.as_slice() {
+        [NameTerm::Wild(w)] => Some(wild_hint(w).len()),
+        _ => None,
+    });
+    let longest = q.words.iter().map(|w| w.len()).chain(wild).max().unwrap_or(0);
     (longest, !q.exts.is_empty(), q.path.len(), q.words.len())
 }
 
 /// 같은 범위 조건 아래, 새 질의의 일치가 늘 앞 질의의 일치 안에 드는가.
 fn refines(old: &Query, new: &Query) -> bool {
     old.kind == new.kind
+        && old.error.is_none()
+        && new.error.is_none()
+        && old.any.iter().all(|g| new.any.contains(g))
+        && old.not_wild.iter().all(|w| new.not_wild.contains(w))
+        && (old.size.is_none() || old.size == new.size)
+        && (old.modified.is_none() || old.modified == new.modified)
         && old.exts == new.exts
         && old.path == new.path
         && old.path_symbols == new.path_symbols
@@ -1118,6 +1324,8 @@ impl Searcher {
             _ => {}
         }
         self.last = None;
+        // 앞 묶음이 0건이어도 뒤 묶음의 문법 안내를 잃지 않게 먼저 본다.
+        groups.iter().try_for_each(check)?;
         let mut order: Vec<&Query> = groups.iter().collect();
         order.sort_by_key(|q| std::cmp::Reverse(sparsity(q)));
         let mut all = opts.clone();
@@ -1179,6 +1387,71 @@ impl Searcher {
             top,
             narrowed,
         })
+    }
+}
+
+/// 지역 날짜(`dm:`)와 FILETIME.
+mod local {
+    use kfind_core::name_syntax::days_from_civil;
+
+    /// 1601-01-01부터 1970-01-01까지의 100ns.
+    const EPOCH: i64 = 116_444_736_000_000_000;
+    const DAY: i64 = 864_000_000_000;
+
+    #[cfg(windows)]
+    pub fn today() -> (i64, u32, u32) {
+        // SAFETY: 출력 구조체 하나를 채운다.
+        let t = unsafe {
+            let mut t = std::mem::zeroed();
+            windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t);
+            t
+        };
+        (i64::from(t.wYear), u32::from(t.wMonth), u32::from(t.wDay))
+    }
+
+    #[cfg(not(windows))]
+    pub fn today() -> (i64, u32, u32) {
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        civil((secs / 86_400) as i64)
+    }
+
+    /// 1970-01-01부터 센 날 → (년, 월, 일).
+    fn civil(days: i64) -> (i64, u32, u32) {
+        let mut y = 1970 + days.div_euclid(366);
+        while days_from_civil(y + 1, 1, 1) <= days {
+            y += 1;
+        }
+        let mut m = 12;
+        while days_from_civil(y, m, 1) > days {
+            m -= 1;
+        }
+        (y, m, (days - days_from_civil(y, m, 1)) as u32 + 1)
+    }
+
+    /// 그 지역 날짜가 시작하는 FILETIME(UTC). 바꾸지 못하면 UTC 자정.
+    pub fn day_start(day: i64) -> i64 {
+        let utc = day.saturating_mul(DAY).saturating_add(EPOCH);
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+            use windows_sys::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+            let (y, m, d) = civil(day);
+            // SAFETY: 입출력 구조체는 모두 이 함수의 지역 값이다. 시간대 null은 현재 시간대.
+            unsafe {
+                let mut local: SYSTEMTIME = std::mem::zeroed();
+                local.wYear = y.clamp(1601, 30_827) as u16;
+                local.wMonth = m as u16;
+                local.wDay = d as u16;
+                let mut system: SYSTEMTIME = std::mem::zeroed();
+                let mut ft: FILETIME = std::mem::zeroed();
+                if TzSpecificLocalTimeToSystemTime(std::ptr::null(), &local, &mut system) != 0
+                    && SystemTimeToFileTime(&system, &mut ft) != 0
+                {
+                    return (i64::from(ft.dwHighDateTime) << 32) | i64::from(ft.dwLowDateTime);
+                }
+            }
+        }
+        utc
     }
 }
 

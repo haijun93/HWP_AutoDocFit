@@ -286,6 +286,7 @@ class TimemachineApi {
 
   Future<List<TimemachineItem>> fileSearch(
     String query, {
+    void Function(String? notice)? onNotice,
     int limit = 200,
     List<String>? kinds,
     List<String>? roots,
@@ -304,6 +305,7 @@ class TimemachineApi {
     if (response['ok'] != true) {
       throw Exception(response['message'] ?? '파일 검색에 실패했습니다.');
     }
+    onNotice?.call(response['query_notice'] as String?);
     final raw = response['items'];
     if (raw is! List) return [];
     final results = <TimemachineItem>[];

@@ -18,7 +18,7 @@ from ..path_utils import path_is_within
 from ..hwpx import open_hwpx_safely, open_zip_safely
 from .extract_text import extract_text as _extract_text_by_format
 from .extractors import ExtractionError, extract_document
-from . import hierarchy_path
+from . import hierarchy_path, name_query
 
 SUPPORTED = {"hwpx", "hwp", "txt", "md", "docx", "pptx", "xlsx", "xls", "pdf", "eml"}
 
@@ -2367,9 +2367,8 @@ class ContentSearchIndex:
         if related_groups:
             from .related_search import search_related
             return search_related(self, query, roots=roots, limit=limit, start=start, end=end, filenames=True)
-        query = _nfc(query) if isinstance(query, str) else str(query or "")
-        words = [w.casefold() for w in query.split() if w]
-        if not words: return []
+        parsed = name_query.parse(query)
+        if not parsed.searchable: return []
         allowed = [os.path.normcase(os.path.abspath(r)) for r in roots] if roots else None
         with self._lock:
             stamp = self._keyword_rank_stamp()
@@ -2406,7 +2405,8 @@ class ContentSearchIndex:
                     continue
                 if end is not None and (folder["mtime"] is None or folder["mtime"] >= end):
                     continue
-                if not all(word in folder["name_folded"] for word in words):
+                if not parsed.matches(folder["name_folded"], is_dir=True, size=None, mtime=folder["mtime"],
+                                      parent=os.path.dirname(folder["path"])):
                     continue
                 if allowed is None or any(
                     folder["drive"] == os.path.splitdrive(root)[0].casefold()
@@ -2425,7 +2425,8 @@ class ContentSearchIndex:
                     continue
                 if end is not None and (entry["mtime"] is None or entry["mtime"] >= end):
                     continue
-                if not all(word in entry["name_folded"] for word in words):
+                if not parsed.matches(entry["name_folded"], is_dir=False, size=entry["size"], mtime=entry["mtime"],
+                                      parent=os.path.dirname(entry["path"])):
                     continue
                 if allowed is None or any(
                     entry["drive"] == os.path.splitdrive(root)[0].casefold()
