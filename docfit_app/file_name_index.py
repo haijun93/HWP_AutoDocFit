@@ -17,6 +17,7 @@ import time
 import unicodedata
 
 from docfit_core.path_utils import path_is_within
+from docfit_core.timemachine import name_query
 from docfit_core.timemachine.rules import EXT_KIND, Rules, excluded_name
 
 BUDGET_SECONDS = 0.8        # 화면이 이보다 오래 기다리지 않는다.
@@ -65,20 +66,42 @@ def _outer_roots(roots):
     return result
 
 
-def _queries(words, root, extensions, folders):
-    terms = " ".join(filter(None, map(_term, words)))
-    scope = "\\".join(filter(None, map(_plain, root.replace("/", "\\").split("\\"))))
-    if scope:
-        terms += f" path:{scope}"
-    if folders:
+def _engine_alt(term):
+    """``a|b``의 갈래·와일드카드를 kfind 낱말로. 빈 문자열이면 그 묶음은 서비스에서 거르지 않는다."""
+    if not term.wild:
+        return _term(term.text)
+    # 공백·``;``·``|``는 낱말을 가르므로 '아무 글자 하나'로 넓힌다(받은 뒤 다시 본다).
+    return re.sub(r'[\s;|"]', "?", term.text)
+
+
+def _engine_terms(query):
+    """서비스에 보낼 낱말. 여기서 빠진 조건은 받은 뒤에 거른다(제외·확장자)."""
+    terms = [t for t in map(_term, query.words) if t]
+    for group in query.any:
+        alts = [_engine_alt(term) for term in group]
+        if all(alts):
+            terms.append("|".join(alts))
+    # 이름 조건이 있으면 크기·날짜는 지금 파일의 속성으로 거른다(색인이 아직 값을 모르는 새 파일도 나온다).
+    # 없으면 서비스에서 좁혀야 후보 상한에 걸리지 않는다.
+    return terms or list(query.engine_values)
+
+
+def _queries(query, root, extensions, folders):
+    terms = " ".join(_engine_terms(query))
+    for part in [root, *query.paths]:
+        scope = "\\".join(filter(None, map(_plain, part.replace("/", "\\").split("\\"))))
+        if scope:
+            terms += f" path:{scope}"
+    # 폴더는 크기·확장자 조건에 맞지 않는다.
+    if folders and query.kind != "file" and not query.exts and not query.size:
         yield f"{terms} folder:"
-    if extensions:
+    if extensions and query.kind != "folder":
         yield f"{terms} file: ext:{','.join(extensions)}"
 
 
 class _Filter:
-    def __init__(self, words, roots, extensions, kinds, start, end, seen):
-        self.words, self.start, self.end = words, start, end
+    def __init__(self, query, roots, extensions, kinds, start, end, seen):
+        self.query, self.start, self.end = query, start, end
         self.roots = [os.path.abspath(r) for r in roots]
         self.rules = Rules(extensions=extensions, extra_extensions=extensions)
         self.extensions = sorted(
@@ -106,7 +129,7 @@ class _Filter:
         if not isinstance(raw, str) or not isinstance(folder, str) or not raw or not folder:
             return None
         name = unicodedata.normalize("NFC", raw)
-        if excluded_name(name) or not all(word in name.casefold() for word in self.words):
+        if excluded_name(name) or not self.query.matches_name(name.casefold(), is_dir=is_dir, parent=folder):
             return None
         parent = os.path.abspath(folder.rstrip("\\") + "\\")
         path = os.path.join(parent, raw)
@@ -129,6 +152,8 @@ class _Filter:
             return None
         if self.end is not None and info.st_mtime >= self.end:
             return None
+        if not self.query.matches_values(is_dir=is_dir, size=info.st_size, mtime=info.st_mtime):
+            return None
         self.seen.add(key)
         if is_dir:
             return {"path": path, "name": name, "size": None, "mtime": info.st_mtime,
@@ -136,18 +161,21 @@ class _Filter:
         return {"path": path, "name": name, "size": info.st_size, "mtime": info.st_mtime, "extension": extension}
 
 
-def _collect(ask, words, accept, deadline, query_deadline, rows):
-    """조사 폴더마다 묻고 ``rows`` 에 담는다. 반환: 'ok'·'partial'·'unavailable'."""
+def _collect(ask, query, accept, deadline, query_deadline, rows):
+    """조사 폴더마다 묻고 ``rows`` 에 담는다. 반환: 'ok'·'partial'·'unavailable'·'outdated'."""
     state = "ok"
     answered = False
     try:
         for root in _outer_roots(accept.roots):
-            for text in _queries(words, root, accept.extensions, accept.folders):
+            for text in _queries(query, root, accept.extensions, accept.folders):
                 remaining = query_deadline - time.monotonic()
                 if remaining <= 0:
                     return "partial" if answered else "unavailable"
                 response = ask(text, remaining)
                 items = response["items"]
+                # 옛 서비스는 확장 문법을 낱말로 읽어 답이 틀릴 수 있다.
+                if query.needs_syntax and response.get("syntax", 0) < name_query.SYNTAX_VERSION:
+                    return "outdated"
                 answered = True
                 if response.get("total", len(items)) > len(items):
                     state = "partial"   # 최근에 바뀐 순으로 앞의 것만 받았다.
@@ -168,11 +196,12 @@ def search(ask, query, *, roots, extensions, kinds=None, start=None, end=None, s
     """파일명 색인에서 보탤 줄과 상태를 돌려준다. ``budget`` 초 안에 반드시 돌아온다.
 
     ``ask(text, timeout)`` 은 kfind ``names_query`` 응답(``items``·``total``)을 준다.
-    상태: ok · partial(일부만) · unavailable(조회 못함, '0건'이 아니다) · skipped(묻지 않음).
+    상태: ok · partial(일부만) · unavailable(조회 못함, '0건'이 아니다) · outdated(옛 서비스라 쓰지 않음)
+    · skipped(묻지 않음).
     """
-    words = [w.casefold() for w in unicodedata.normalize("NFC", str(query or "")).split()]
+    query = name_query.parse(query)
     # 조사 폴더가 없으면 드라이브 전체로 넓히지 않는다.
-    if not roots or not any(map(_term, words)):
+    if not roots or not query.searchable or not (query.extended or any(map(_term, query.words))):
         return [], "skipped"
     if not _SLOTS.acquire(blocking=False):
         return [], "unavailable"
@@ -181,8 +210,8 @@ def search(ask, query, *, roots, extensions, kinds=None, start=None, end=None, s
 
     def run():
         try:
-            accept = _Filter(words, roots, extensions, kinds, start, end, map(_key, seen_paths))
-            outcome.append(_collect(ask, words, accept, started + budget * 0.9,
+            accept = _Filter(query, roots, extensions, kinds, start, end, map(_key, seen_paths))
+            outcome.append(_collect(ask, query, accept, started + budget * 0.9,
                                     started + min(query_budget, budget), rows))
         except Exception:
             logging.getLogger(__name__).warning("파일명 색인 결과 처리 실패", exc_info=True)

@@ -1,0 +1,53 @@
+{
+  "_note": "QSYNTAX1: 색인 서비스(Rust)와 앱 '이름 찾기'(Python)가 같은 뜻인지 함께 확인하는 합성 사례. day는 2026-11의 날짜.",
+  "today": [2026, 11, 30],
+  "files": [
+    {"name": "보고서.hwp", "size": 2097152, "day": 30},
+    {"name": "보고서_초안.hwpx", "size": 10240, "day": 29},
+    {"name": "주간 보고.pdf", "size": 1048576, "day": 23},
+    {"name": "계약(최종).hwp", "size": 500, "day": 22},
+    {"name": "photo1.jpg", "size": 3145728, "day": 2},
+    {"name": "photo12.jpg", "size": 5242880, "day": 3}
+  ],
+  "cases": [
+    ["*.hwp", ["계약(최종).hwp", "보고서.hwp"]],
+    ["보고*", ["보고서.hwp", "보고서_초안.hwpx"]],
+    ["*보고", []],
+    ["PHOTO?.JPG", ["photo1.jpg"]],
+    ["photo??.jpg", ["photo12.jpg"]],
+    ["*(최종)*", ["계약(최종).hwp"]],
+    ["*.hwp -계약*", ["보고서.hwp"]],
+    ["(주간|계약)", ["계약(최종).hwp", "주간 보고.pdf"]],
+    ["(주간 | 계약)", ["계약(최종).hwp", "주간 보고.pdf"]],
+    ["보고 (초안|주간)", ["보고서_초안.hwpx", "주간 보고.pdf"]],
+    ["보고 -(초안|주간)", ["보고서.hwp"]],
+    ["(*.pdf|photo?.jpg)", ["photo1.jpg", "주간 보고.pdf"]],
+    ["주간|", ["주간 보고.pdf"]],
+    ["size:>1mb", ["photo1.jpg", "photo12.jpg", "보고서.hwp"]],
+    ["size:>=1mb", ["photo1.jpg", "photo12.jpg", "보고서.hwp", "주간 보고.pdf"]],
+    ["size:<1kb", ["계약(최종).hwp"]],
+    ["size:500", ["계약(최종).hwp"]],
+    ["size:1mb..3mb", ["photo1.jpg", "보고서.hwp", "주간 보고.pdf"]],
+    ["size:>1mb size:<4mb", ["photo1.jpg", "보고서.hwp"]],
+    ["dm:오늘", ["보고서.hwp"]],
+    ["dm:yesterday", ["보고서_초안.hwpx"]],
+    ["dm:thisweek", ["보고서.hwp"]],
+    ["dm:\"지난 주\" 보고", ["보고서_초안.hwpx", "주간 보고.pdf"]],
+    ["dm:2026-11-22..2026-11-23", ["계약(최종).hwp", "주간 보고.pdf"]],
+    ["dm:>2026.11.29", ["보고서.hwp"]],
+    ["dm:<20261103", ["photo1.jpg"]],
+    ["datemodified:<=2026-11-03", ["photo1.jpg", "photo12.jpg"]],
+    ["ext:hwp;pdf 보고", ["보고서.hwp", "주간 보고.pdf"]],
+    ["ext:hwp (주간|계약)", ["계약(최종).hwp"]],
+    ["size:>1mb -photo", ["보고서.hwp"]],
+    ["(주간|계약); size:<1kb", ["계약(최종).hwp"]],
+    ["file: *.pdf", ["주간 보고.pdf"]],
+    ["folder: *.pdf", []]
+  ],
+  "errors": [
+    "regex:보고.*", "content:예산", "보고 case:", "dc:today", "datecreated:2026", "size:huge", "size:>", "size:",
+    "dm:내일모레", "dm:", "dm:이번 주", "dm:2026-02-29", "path:a|b", "path:보고*", "ext:hwp|size:1", "(주간 보고|계약)",
+    "<주간|계약> 보고", "보고|size:>1", "runcount:1", "parent:문서", "len:5", "attrib:h", "empty:", "dupe:",
+    "!regex:x", "계약; content:x", "-size:>1", "file:보고", "docs*\\보고"
+  ]
+}

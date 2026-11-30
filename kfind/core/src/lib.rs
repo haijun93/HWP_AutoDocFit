@@ -30,6 +30,7 @@ pub use query::{
     MIN_WORD_CHARS, ParsedQuery, QuerySyntax, QueryWord, SplitMode, parse_date_term, parse_ext_term,
     parse_groups, parse_query, parse_query_syntax, split_semicolon_groups, stem_suffixes,
 };
+pub mod name_syntax;
 pub use segment::FORMAT_VERSION;
 pub use topic::{RelatedTopic, TopicItem, TopicTable, TrendingTopic, is_common_stopword};
 /// 문서 범위(`SearchOptions::allow`·`deny`)의 문서 ID 집합. 호출하는 쪽이 같은 판의 roaring을 맞추지 않아도 되게 다시 낸다.

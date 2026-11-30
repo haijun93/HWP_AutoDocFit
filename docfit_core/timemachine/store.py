@@ -4,7 +4,10 @@ from __future__ import annotations
 import os
 import sqlite3
 import threading
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+import unicodedata
+from . import name_query
 from .rules import excluded_name
 
 SCHEMA = """
@@ -35,6 +38,19 @@ MAX_PAGE = 2000
 NOT_EXCLUDED = "(CASE WHEN name LIKE '%#ieeee%' THEN NOT tm_excluded(name) ELSE 1 END)"
 
 
+@lru_cache(maxsize=16)
+def _parsed_name_query(query, today):
+    return name_query.parse(query, today=(today.year, today.month, today.day))
+
+
+def _name_matches(query, name, path, size, mtime):
+    parsed = _parsed_name_query(query, date.today())
+    if not parsed.searchable:
+        return 0
+    return int(parsed.matches(unicodedata.normalize("NFC", name or "").casefold(), is_dir=False, size=size,
+                              mtime=mtime, parent=os.path.dirname(path or "")))
+
+
 def path_key(path):
     return os.path.normcase(os.path.normpath(path)).casefold()
 
@@ -48,6 +64,7 @@ class Store:
         self._db.row_factory = sqlite3.Row
         # 제외 규칙은 Python 판정 하나로 통일한다(따옴표·공백 변형을 SQL LIKE로 나열하면 빠지는 경우가 생긴다).
         self._db.create_function("tm_excluded", 1, lambda name: int(excluded_name(name or "")), deterministic=True)
+        self._db.create_function("tm_name_query", 5, _name_matches)
         self._lock = threading.RLock()
         with self._lock:
             self._db.execute("PRAGMA journal_mode=WAL")
@@ -168,7 +185,10 @@ class Store:
         if roots:
             where.append(f"root IN ({','.join('?' * len(roots))})")
             params.extend(path_key(r) for r in roots)
-        if query:
+        if query and name_query.parse(query).extended:
+            where.append("tm_name_query(?, name, path, size, mtime)")
+            params.append(query)
+        elif query:
             escaped = query.casefold().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             where.append("lower(name) LIKE ? ESCAPE '\\'")
             params.append(f"%{escaped}%")

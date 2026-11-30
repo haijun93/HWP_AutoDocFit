@@ -458,6 +458,10 @@ impl NamesService {
         if q.len() > MAX_GROUPS {
             return Err("too many groups".into());
         }
+        // 지원하지 않는 문법은 0건 대신 안내를 돌려준다(QSYNTAX1).
+        if let Some(e) = q.iter().find_map(|g| g.error.clone()) {
+            return Err(e.into());
+        }
         let deny = self.deny_for(sid, names);
         let opts = Options { limit, sort, deny, hidden, cancel: Some(cancel), ..Default::default() };
         let v = names.view();
@@ -473,6 +477,8 @@ impl NamesService {
         let items: Vec<Value> = hits(&v, &r.top).into_iter().map(|h| json!({"name":h.name,"dir":h.dir,"is_dir":h.is_dir,"size":h.size,"mtime":h.mtime})).collect();
         Ok(json!({
             "generation": names.generation(), "total": r.total, "items": items, "narrowed": r.narrowed,
+            // 화면은 이 값이 없으면(옛 서비스) 확장 문법의 답을 쓰지 않는다.
+            "syntax": kfind_core::name_syntax::SYNTAX_VERSION,
             "search_ms": search_ms, "ms": started.elapsed().as_secs_f64() * 1000.0
         }))
     }
@@ -483,6 +489,11 @@ impl NamesService {
     }
 
     fn related_inner(&self, sid: &str, text: &str, limit: usize, cancel: Arc<AtomicBool>) -> Result<Value> {
+        if kfind_core::name_syntax::uses_name_syntax(text) {
+            return Err(kfind_core::name_syntax::name_syntax_error(text)
+                .unwrap_or_else(|| kfind_core::name_syntax::RELATED_UNSUPPORTED.to_owned())
+                .into());
+        }
         let groups=kfind_core::related_query::parse_related_query(text).map_err(|e|e.to_string())?;
         let g=self.names.read().map_err(|_|"names poisoned")?;
         let names=g.as_ref().ok_or("names index unavailable")?;
@@ -630,7 +641,7 @@ impl NamesService {
             "usn_followers": followers, "last_error": i.last_error, "refresh": recovery, "meta": meta,
             "failed": match &i.state { State::Failed(e) => Some(e.clone()), _ => None },
             "version": 2,
-            "features": ["names_list", "metadata_v2", "live_refresh", "meta_backfill"],
+            "features": ["names_list", "metadata_v2", "live_refresh", "meta_backfill", "name_syntax_2"],
             "commands": ["names_build", "names_query", "names_related", "names_snapshot", "names_list", "names_status"],
         }))
     }
@@ -878,6 +889,30 @@ mod tests {
             assert_eq!(b["name"], a["name"]);
         }
         eprintln!("SVCCHECK1 synthetic=400000 matches={} before_pages={bp} after_pages={ap} before_ms={bm:.3} after_ms={am:.3} identical_paths=true", after.len());
+    }
+
+    #[test]
+    fn name_syntax_is_versioned_and_never_silently_empty() {
+        let svc = make_test_service(0);
+        let cancel = || Arc::new(AtomicBool::new(false));
+        let ask = |text: &str| svc.query("s", text, 10, None, false, cancel());
+        // 크기를 모르는 unknown.hwpx 는 size: 결과에서 빠진다.
+        let r = ask("*.hwpx size:>1kb").unwrap();
+        assert_eq!((r["total"].as_u64(), r["items"][0]["name"].as_str()), (Some(1), Some("보고서.hwpx")));
+        // 화면은 이 값이 없는 옛 서비스의 답을 확장 문법 결과로 쓰지 않는다.
+        assert_eq!(r["syntax"].as_u64(), Some(kfind_core::name_syntax::SYNTAX_VERSION));
+        assert_eq!(ask("보고서").unwrap()["syntax"].as_u64(), Some(2));
+        assert_eq!(svc.snapshot("s", "(보고|예산)", false, None, cancel()).unwrap()["syntax"].as_u64(), Some(2));
+        assert!(ask("content:x").unwrap_err().to_string().starts_with("검색 문법: "));
+        assert!(ask("예산; dc:today").unwrap_err().to_string().contains("dm:"));
+        // 연관 검색은 이 문법을 낱말로 읽으므로 0건 대신 안내한다.
+        for text in ["*.hwpx; 보고", "(보고|예산)", "size:>1; 보고", "regex:x"] {
+            let e = svc.query_related("s", text, 10, cancel()).unwrap_err().to_string();
+            assert!(e.starts_with("검색 문법: "), "{text}: {e}");
+            assert!(svc.snapshot("s", text, true, None, cancel()).is_err(), "{text}");
+        }
+        assert_eq!(svc.query_related("s", "보고; hwpx", 10, cancel()).unwrap()["total"].as_u64(), Some(1));
+        assert!(svc.status().unwrap()["features"].as_array().unwrap().iter().any(|f| f == "name_syntax_2"));
     }
 
     #[test]
