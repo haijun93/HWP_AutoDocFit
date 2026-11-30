@@ -1255,6 +1255,7 @@ unsafe fn build_menu(entries: &[Entry]) -> HMENU {
 /// 상단 메뉴바 '설정' 단추: 관리창과 같은 설정을 메뉴로 보여 주고, 고르면 바로 반영한다(적용 단추 없음).
 unsafe fn settings_menu(hwnd: HWND) {
     unsafe {
+        crate::halted_now();
         let settings = app().settings.lock().unwrap().clone();
         let extra = settings_menu::Extra {
             autostart: crate::autostart_enabled(),

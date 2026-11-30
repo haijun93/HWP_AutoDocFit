@@ -1340,6 +1340,46 @@ void main() {
     expect(api.calls.any((call) => call.$1 == 'file_search'), isFalse);
   });
 
+  for (final (state, hasResult, notice) in [
+    ('unavailable', false, '파일 이름 색인을 조회하지 못했습니다'),
+    ('partial', false, '파일 이름 색인을 일부만 조회했습니다'),
+    ('unavailable', true, null),
+    ('ok', false, null),
+    ('skipped', false, null),
+    (null, false, null),
+  ]) {
+    testWidgets('이름 찾기 안내: names_index=$state, 결과 ${hasResult ? '있음' : '0건'}', (tester) async {
+      final api = _FakeApi(enabled: true, namesIndex: state, fileSearchResults: [
+        if (hasResult)
+          {'id': 100, 'name': '검색결과파일.pdf', 'kind': 'pdf', 'size': 1, 'mtime': 1.0, 'ctime': 1.0,
+           'work_time': 1.0, 'flags': [], 'cloud': false, 'folder': 'C:\\Results'},
+      ]);
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: TimemachineScreen(api: api.call))));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('tm-file-search')), '검색결과');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      final table = find.byTooltip('열 보기');
+      await tester.ensureVisible(table);
+      await tester.tap(table);
+      await tester.pumpAndSettle();
+      expect(api.calls.any((call) => call.$1 == 'file_search'), isTrue);
+
+      final shown = find.byKey(const ValueKey('tm-names-index-notice'));
+      if (notice == null) {
+        expect(shown, findsNothing);
+      } else {
+        expect(shown, findsOneWidget);
+        expect(find.textContaining(notice), findsOneWidget);
+        // 검색어를 지우면 안내도 사라진다.
+        await tester.enterText(find.byKey(const ValueKey('tm-file-search')), '');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        expect(shown, findsNothing);
+      }
+    });
+  }
+
   testWidgets('파일명 모드 열 보기는 file_search 결과를 공급받고 구형 서비스는 시간순 화면으로 폴백한다', (tester) async {
     // 1. 신형 서비스: file_search 성공
     final apiNew = _FakeApi(
@@ -1563,6 +1603,7 @@ class _FakeApi {
     this.previewHandler,
     this.fileSearchResults,
     this.fileSearchSupported = true,
+    this.namesIndex,
     this.developerMode = true,
   });
 
@@ -1579,6 +1620,7 @@ class _FakeApi {
   final List<Map<String, Object?>>? contentSearchResults;
   final List<Map<String, Object?>>? fileSearchResults;
   final bool fileSearchSupported;
+  final String? namesIndex;
   final Future<Map<String, Object?>> Function(Map<String, Object?> payload)? previewHandler;
   int thumbnailCalls = 0, _inFlight = 0, maxThumbnailInFlight = 0;
   final List<(String, Map<String, Object?>)> calls = [];
@@ -1613,6 +1655,7 @@ class _FakeApi {
         }
         return {
           'ok': true,
+          'names_index': ?namesIndex,
           'items': fileSearchResults ?? items ?? [
             {
               'id': 1,

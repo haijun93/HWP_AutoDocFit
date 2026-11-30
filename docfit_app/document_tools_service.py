@@ -1,7 +1,7 @@
 """UI-independent text input and conversion tools."""
-import json
 from pathlib import Path
 from docfit_core import pasted_text, labeled_text, writing_aids
+from . import kept_json
 from .api_contract import ServiceError
 
 PIPELINE_ORDER = ('clean', 'convert', 'labels', 'mask_rrn', 'amount', 'weekdays', 'commas')
@@ -14,30 +14,27 @@ class DocumentToolsService:
     def _options_file(self):
         return self.folder / 'document_tools_options.json'
 
+    def _read_options(self):
+        """(옵션, 파일 상태). 읽지 못하면 기본 옵션."""
+        data, state = kept_json.read(self._options_file())
+        if state in (kept_json.MISSING, kept_json.UNREADABLE):
+            return ['convert'], state
+        items = data.get('options') if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return ['convert'], kept_json.DAMAGED
+        options = [x for x in items if isinstance(x, str)]
+        return options, state if len(options) == len(items) else kept_json.DAMAGED
+
     def _load_options(self):
-        path = self._options_file()
-        if path.is_file():
-            try:
-                with path.open('r', encoding='utf-8') as stream:
-                    data = json.load(stream)
-                    if isinstance(data, list):
-                        return [x for x in data if isinstance(x, str)]
-                    if isinstance(data, dict) and isinstance(data.get('options'), list):
-                        return [x for x in data['options'] if isinstance(x, str)]
-            except Exception:
-                pass
-        return ['convert']
+        return self._read_options()[0]
 
     def _save_options(self, options):
         if not isinstance(options, (list, tuple)):
             raise ServiceError('INVALID_INPUT', '옵션 목록을 확인해 주세요.')
-        path = self._options_file()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open('w', encoding='utf-8') as stream:
-                json.dump({'options': list(options)}, stream, ensure_ascii=False)
+            kept_json.write(self._options_file(), {'options': list(options)}, state=self._read_options()[1])
         except OSError:
-            pass
+            pass  # 못 연 파일은 그대로 둔다. 변환은 계속한다.
 
     @staticmethod
     def _text(payload):

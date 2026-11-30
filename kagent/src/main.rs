@@ -140,7 +140,7 @@ pub const CAPTURE_FILE_MARK: &[u8] = b"kagent:capture-file";
 
 /// 화면캡처 폴더에 새로 생긴 그림 파일을 '화면캡처' 항목으로 기록한다. 내용은 저장하지 않고 경로만(파일 항목).
 fn record_capture(path: &str) {
-    if !capture_dirs::is_capture_image(path) || app().settings.lock().unwrap().halted {
+    if !capture_dirs::is_capture_image(path) || halted_now() {
         return;
     }
     if capture_dirs::is_clipboard_twin(now_ms(), app().last_clip_image.load(Ordering::Relaxed)) {
@@ -336,6 +336,7 @@ fn prunable_roots(settings: &Settings) -> Option<Vec<String>> {
 
 /// 설정에 맞춰 폴더 감시(스크린샷·타임머신)를 다시 시작한다. 타임머신 폴더는 먼저 한 번 증분으로 훑는다.
 pub fn restart_watchers() {
+    halted_now();
     let settings = app().settings.lock().unwrap().clone();
     let mut roots: Vec<(String, u32, bool)> = Vec::new();
     let plan = capture_dirs::plan(&capture_folders(), settings.watch_screenshots,
@@ -504,7 +505,23 @@ pub fn capture_plan_json(plan: &[(capture_dirs::Candidate, capture_dirs::FolderS
     ])).collect())
 }
 
+/// 기록·파일 쓰기·상태 보고 직전: 설정 파일을 믿을 수 없게 됐으면 멈추고 창 스레드에 알린다. 멈춰 있으면 true.
+/// 설정 잠금을 잡지 않은 채 부른다.
+pub(crate) fn halted_now() -> bool {
+    let path = settings_path();
+    let (newly, halted) = {
+        let mut s = app().settings.lock().unwrap();
+        (s.halt_if_untrusted(&path), s.halted)
+    };
+    if newly {
+        // 클립보드 알림 해제·트레이·다시 읽기 타이머·감시·status.json 을 맞춘다.
+        unsafe { PostMessageW(main_hwnd(), WM_SETTINGS, 0, 0) };
+    }
+    halted
+}
+
 pub fn save_settings() {
+    halted_now(); // 깨진 파일을 읽어 둔 값으로 덮지 않는다.
     let s = app().settings.lock().unwrap().clone();
     if let Ok(Some(copy)) = s.persist(&settings_path()) {
         note_copy(&mut app().settings.lock().unwrap(), &copy);
@@ -523,6 +540,7 @@ pub fn update_settings(new: &json::Value) -> Settings {
     let snapshot = {
         let mut s = a.settings.lock().unwrap();
         s.recover(&settings_path());
+        s.halt_if_untrusted(&settings_path());
         s.apply(new);
         if let Some(paused) = new.bool("paused") {
             s.request_paused(paused);
@@ -699,8 +717,8 @@ fn worker(rx: std::sync::mpsc::Receiver<(Capture, String)>) {
                 None => continue,
             },
         };
+        if halted_now() { continue; }
         let settings=app().settings.lock().unwrap().clone();
-        if settings.halted { continue; }
         if (kind=="text" && !settings.capture_text) || (kind=="image" && !settings.capture_images) || (kind=="files" && !settings.capture_files) {
             continue;
         }
@@ -789,6 +807,7 @@ fn memo_watch(mut child: std::process::Child, path: std::path::PathBuf) {
                 last = Some(stamp);
                 if let Ok(text) = std::fs::read_to_string(&path) {
                     if memo::should_save(&text) {
+                        halted_now(); // 메모는 남기되, 설정을 믿을 수 없으면 보관 정리를 하지 않는다.
                         let settings = app().settings.lock().unwrap().clone();
                         if text.len() as i64 <= settings.max_item_bytes {
                             let preview = clip::preview("text", text.as_bytes());
@@ -978,6 +997,7 @@ fn tray(hwnd: HWND, op: u32) {
 }
 
 fn tray_menu(hwnd: HWND) {
+    halted_now();
     let (paused, halted) = {
         let s = app().settings.lock().unwrap();
         (s.paused, s.halted)
@@ -1023,6 +1043,7 @@ pub fn set_paused(hwnd: HWND, paused: bool) {
     {
         let mut s = app().settings.lock().unwrap();
         s.recover(&settings_path());
+        s.halt_if_untrusted(&settings_path());
         s.request_paused(paused);
     }
     save_settings();
@@ -1073,6 +1094,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let a = app();
                 if a.settings.lock().unwrap().recording() != Recording::On
                     || GetClipboardSequenceNumber() == a.self_seq.load(Ordering::Relaxed)
+                    || halted_now()
                 {
                     return 0;
                 }
@@ -1924,6 +1946,69 @@ mod halt_wiring_tests {
         let before = count();
         let reply = pipe::handle(&Value::obj(vec![("cmd", "add_text".into()), ("text", "after".into())]));
         check(reply.bool("ok") == Some(true) && count() == before + 1, "재개 뒤 기록하지 않음");
+
+        // ---- FIXSMALL1: 실행 중에 설정 파일이 깨지거나 잠겨도 기록을 멈춘다(설정 창 표시와 같게). ----
+        let healthy = std::fs::read(&settings_file).unwrap();
+        let feed = |text: &str| {
+            let (send, receive) = channel();
+            send.send((Capture::Text(text.into(), Vec::new(), Vec::new()), "editor.exe".into())).unwrap();
+            drop(send);
+            worker(receive);
+        };
+        let ask = |cmd: &str| pipe::handle(&Value::obj(vec![("cmd", cmd.into())]));
+        let add = |text: &str| pipe::handle(&Value::obj(vec![("cmd", "add_text".into()), ("text", text.into())]));
+
+        // 아무도 상태를 묻지 않아도 다음 클립보드 기록부터 멈춘다.
+        std::fs::write(&settings_file, b"{").unwrap();
+        let before = count();
+        feed("runtime secret");
+        check(count() == before, "실행 중 깨진 뒤 작업 스레드가 기록함");
+        let shot = dir.join("shot-runtime.png");
+        std::fs::write(&shot, b"\x89PNG\r\n\x1a\nruntime\x00\x00\x00\x00IEND\xaeB`\x82").unwrap();
+        record_capture(&shot.to_string_lossy());
+        check(count() == before, "실행 중 깨진 뒤 화면캡처를 기록함");
+        check(add("runtime memo").bool("ok") == Some(false) && count() == before, "실행 중 깨진 뒤 add_text 를 받아들임");
+        check(ask("status").bool("recording_halted") == Some(true), "실행 중 깨짐: status 에 멈춤 표시 없음");
+        check(prunable_roots(&app().settings.lock().unwrap()).is_none(), "실행 중 깨짐: 타임라인 색인을 정리함");
+        save_settings(); // 창 위치 저장 같은 자동 저장
+        update_settings(&Value::obj(vec![("preview_images", true.into())]));
+        check(std::fs::read(&settings_file).unwrap() == b"{", "실행 중 깨진 파일을 덮어씀");
+        check(app().settings.lock().unwrap().excluded_apps == vec!["secret.exe".to_string()], "읽어 둔 제외 앱을 버림");
+
+        // 파일을 고치면 다시 기록한다.
+        std::fs::write(&settings_file, &healthy).unwrap();
+        reload_halted_settings();
+        check(add("fixed").bool("ok") == Some(true), "고친 뒤 재개하지 않음");
+
+        // 다른 프로그램이 잠근 파일.
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&settings_file).unwrap();
+            let before = count();
+            feed("locked secret");
+            check(count() == before, "잠긴 동안 기록함");
+            check(ask("settings_get").bool("recording_halted") == Some(true), "잠긴 동안 멈춤 표시 없음");
+        }
+        reload_halted_settings();
+        check(ask("status").bool("recording_halted") == Some(false), "잠금이 풀린 뒤 재개하지 않음");
+
+        // 설정 창을 열기만 해도(상태 조회) 같은 상태를 보고한다.
+        std::fs::write(&settings_file, br#"{"excluded_apps":"x"}"#).unwrap();
+        check(ask("settings_get").bool("recording_halted") == Some(true), "제외 값이 깨졌는데 settings_get 은 기록 중");
+        std::fs::write(&settings_file, &healthy).unwrap();
+        reload_halted_settings();
+
+        // 설정 창이 '멈춤'을 본 뒤의 확인 저장은 에이전트가 아직 몰랐어도 받아들인다.
+        std::fs::write(&settings_file, b"{").unwrap();
+        let reply = pipe::handle(&Value::obj(vec![("cmd", "settings_set".into()), ("settings",
+            Value::obj(vec![("excluded_apps", Value::Arr(vec!["secret.exe".into()])), ("confirm_settings", true.into())]))]));
+        check(reply.bool("recording_halted") == Some(false), "확인 저장이 거절됨");
+
+        // 파일이 없는 것·제외와 무관한 값이 틀린 것은 멈추지 않는다.
+        std::fs::remove_file(&settings_file).unwrap();
+        check(add("missing").bool("ok") == Some(true), "파일 없음인데 멈춤");
+        std::fs::write(&settings_file, br#"{"theme":"blue"}"#).unwrap();
+        check(add("theme").bool("ok") == Some(true), "제외와 무관한 값인데 멈춤");
 
         assert!(failures.is_empty(), "{failures:#?}");
         let _ = std::fs::remove_dir_all(&dir);

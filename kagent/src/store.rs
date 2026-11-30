@@ -41,9 +41,8 @@ pub const NOTICE_DAMAGED: &str = "설정을 읽지 못해 기록을 멈췄습니
 pub const NOTICE_PARTIAL: &str = "settings.json 일부를 읽지 못했습니다. 저장하면 원본 사본을 남깁니다.";
 
 /// 설정에서 정해지는 기록 상태.
-/// 전이: On ⇄ Paused(사용자). 시작할 때 설정을 믿을 수 없으면 Halted. Halted → On|Paused 는 다시 읽기 성공
-/// (파일 고침·잠금 해제·삭제) 또는 설정 창에서 사용자가 확인하고 저장할 때뿐이다.
-/// 실행 중 On|Paused → Halted 는 없다(이미 믿고 읽은 값을 계속 쓴다).
+/// 전이: On ⇄ Paused(사용자). 설정을 믿을 수 없으면(시작할 때, 또는 실행 중 `halt_if_untrusted`) Halted.
+/// Halted → On|Paused 는 다시 읽기 성공(파일 고침·잠금 해제·삭제) 또는 설정 창에서 사용자가 확인하고 저장할 때뿐이다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Recording {
     On,
@@ -370,6 +369,36 @@ impl Settings {
     pub fn request_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.pause_requested = self.halted && paused;
+    }
+
+    /// 실행 중 확인(기록·파일 쓰기·상태 보고 직전): 파일을 열지 못하거나 제외 설정을 믿을 수 없게 됐으면 멈춘다.
+    /// 읽어 둔 값은 버리지 않는다. 파일이 없는 것은 깨진 것이 아니며, 온전히 읽히는 바깥 수정은 반영하지 않는다.
+    /// 이번에 멈췄으면 true.
+    pub fn halt_if_untrusted(&mut self, path: &str) -> bool {
+        if self.halted {
+            return false;
+        }
+        let mut disk = read_disk(path);
+        // 백신·동기화 도구가 잠깐 잡은 것으로는 멈추지 않는다.
+        for _ in 0..3 {
+            if !matches!(disk, Disk::Unread(_)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            disk = read_disk(path);
+        }
+        let (health, notice) = match disk {
+            Disk::Missing => return false,
+            Disk::Unread(_) => (Health::Unread, NOTICE_UNREAD),
+            Disk::Present { value: Some(_), bad, .. } if !bad.iter().any(|b| PRIVACY_KEYS.contains(&b.as_str())) => {
+                return false;
+            }
+            Disk::Present { .. } => (Health::Damaged, NOTICE_DAMAGED),
+        };
+        (self.health, self.halted, self.notice) = (health, true, notice.into());
+        // 켜 둔 일시정지는 파일을 지우거나 고쳐 다시 읽은 뒤에도 지킨다.
+        self.pause_requested = self.paused;
+        true
     }
 
     /// 열지 못했거나 기록을 멈춘 설정을 다시 읽는다. 믿을 수 있게 읽히면(파일을 지운 것 포함) 파일의 값으로 바꾼다.
@@ -1258,6 +1287,25 @@ mod tests {
             assert!(s.recover(p));
             assert_eq!(s.recording(), want);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_runtime_halt_keeps_the_pause_and_the_values_already_read() {
+        let dir = setting_dir("halt-runtime");
+        let path = dir.join("settings.json");
+        let p = path.to_str().unwrap();
+        std::fs::write(&path, br#"{"paused":true,"excluded_apps":["secret.exe"],"policy_rev":1}"#).unwrap();
+        let mut s = Settings::load(p);
+        assert!(!s.halt_if_untrusted(p), "온전한 파일");
+        std::fs::write(&path, b"{").unwrap();
+        assert!(s.halt_if_untrusted(p));
+        assert!(!s.halt_if_untrusted(p), "이미 멈춘 뒤");
+        assert_eq!((s.recording(), s.excluded_apps.clone()), (Recording::Halted, vec!["secret.exe".to_string()]));
+        // 파일을 지워 재개해도 켜 둔 일시정지는 남는다.
+        std::fs::remove_file(&path).unwrap();
+        assert!(s.recover(p));
+        assert_eq!(s.recording(), Recording::Paused);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
