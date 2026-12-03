@@ -4,7 +4,9 @@
 ``tests/fixtures/name_query_cases.json``을 함께 고친다.
 
 확장 문법(와일드카드·``a|b``·``size:``·``dm:``·``ext:``·``path:``·따옴표 등)이 없는 입력은 전처럼 공백으로 나눈
-낱말을 글자 그대로 찾는다(``-낱말``도 글자 그대로). 확장 문법을 쓰면 ``-낱말``·``!낱말``은 제외다.
+낱말을 글자 그대로 찾는다. ``-낱말``·``!낱말``은 확장 문법이 없어도 그 낱말이 이름에 든 항목을 뺀다(QMINUS1,
+퀵몽땅검색과 같은 뜻). ``-``·``!`` 하나만 있는 낱말은 같은 묶음에 다른 이름 낱말·제외 낱말이 있으면 입력 중인
+연산자로 보고 무시하고, 없으면 그 글자를 찾는다(SYMQUERY1).
 """
 from __future__ import annotations
 
@@ -261,6 +263,8 @@ class NameQuery:
         self.engine_values = []     # 색인 서비스에 그대로 보낼 size:·dm:
         self.error = None
         self.extended = False       # 전처럼 낱말만 보는 입력이 아니다
+        self.lone = []              # 해석 중에만: 이 묶음의 `-`·`!` 하나만 있는 낱말
+        self.plain_excluded = False  # 해석 중에만: 이 묶음에 낱말 제외(`-낱말`)가 있다
         self.needs_syntax = False   # 옛 색인 서비스의 답을 믿을 수 없다
 
     @property
@@ -272,6 +276,8 @@ class NameQuery:
         """이름·확장자·종류·경로 조건. ``name``은 NFC·casefold."""
         if not all(word in name for word in self.words):
             return False
+        if any(term(name) for term in self.excludes):
+            return False
         if not self.extended:
             return True
         if self.kind and (self.kind == "folder") != is_dir:
@@ -280,8 +286,6 @@ class NameQuery:
             stem, dot, ext = name.rpartition(".")
             if is_dir or not dot or not stem or not all(ext in wanted for wanted in self.exts):
                 return False
-        if any(term(name) for term in self.excludes):
-            return False
         if not all(any(term(name) for term in group) for group in self.any):
             return False
         if self.paths:
@@ -410,7 +414,10 @@ def _add(query, token, today):
             return
     if negate:
         query.excludes.append(_Term(_text(body)))
-    elif _text(body) not in ("-", "!"):
+        query.plain_excluded = True
+    elif _text(body) in ("-", "!"):
+        query.lone.append(_text(body))
+    else:
         # `a\b`만으로는 확장 문법으로 보지 않는다(이름 찾기는 전처럼 글자 그대로).
         if folders:
             query.paths += [_fold(_text(p)) for p in folders if _text(p) not in ("", ".", "..", "?")]
@@ -428,16 +435,34 @@ def parse(text, *, today=None):
         for tokens in groups:
             if _spaced_group(tokens):
                 raise _Error("괄호 안에는 `|`로 나눈 낱말만 쓸 수 있습니다(예: (보고|계획)).")
+            words = len(query.words)
+            query.lone, query.plain_excluded = [], False
             for token in tokens:
                 _add(query, token, today)
+            # 다른 이름 낱말·제외 낱말이 없는 묶음의 `-`·`!` 는 그 글자를 찾는다.
+            if len(query.words) == words and not query.plain_excluded:
+                query.words += query.lone
     except _Error as exc:
         query = NameQuery()
         query.error, query.extended = ERROR_HEAD + str(exc), True
         return query
     # 따옴표 구문(`"a b"`)은 이름에 `"`가 올 수 없으므로 확장 문법으로 읽는다.
     if not query.extended and not re.search(r'"[^"]+"', text):
-        plain = NameQuery()
-        plain.words = text.casefold().split()
-        return plain
+        return _plain(text)
     query.extended = True
     return query
+
+
+def _plain(text):
+    """확장 문법이 없는 입력. ``;``로 묶지 않고 입력 전체를 한 묶음으로 본다."""
+    plain, lone = NameQuery(), []
+    for word in text.casefold().split():
+        if word in ("-", "!"):
+            lone.append(word)
+        elif word[0] in "-!":
+            plain.excludes.append(_Term(word[1:]))
+        else:
+            plain.words.append(word)
+    if not plain.words and not plain.excludes:
+        plain.words = lone
+    return plain

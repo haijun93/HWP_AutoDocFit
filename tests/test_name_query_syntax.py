@@ -1,4 +1,4 @@
-"""QSYNTAX1: 몽땅검색 '이름 찾기'의 파일 이름 검색 문법(가짜 파이프·합성 자료만)."""
+"""QSYNTAX1·QMINUS1: 몽땅검색 '이름 찾기'의 파일 이름 검색 문법(가짜 파이프·합성 자료만)."""
 from datetime import datetime, timezone
 import json
 import os
@@ -37,9 +37,21 @@ class NameQueryCasesTest(unittest.TestCase):
 
     def test_plain_words_keep_the_old_meaning(self):
         from docfit_core.timemachine import name_query
-        for query in ("예산 집행", "-초안", "(최종) ★", "*", "??", "|", "R&D", "docs\\plan"):
+        for query in ("예산 집행", "(최종) ★", "*", "??", "|", "R&D", "docs\\plan", "-", "!"):
             parsed = name_query.parse(query)
             self.assertEqual((parsed.extended, parsed.words), (False, query.casefold().split()), query)
+
+    def test_minus_words_exclude_like_the_service(self):
+        """QMINUS1: 새 문법이 없어도 -낱말·!낱말은 제외. -·! 하나만 있으면 다른 낱말이 없을 때만 그 글자를 찾는다."""
+        from docfit_core.timemachine import name_query
+        parsed = name_query.parse("계획 -초안 !임시")
+        self.assertEqual(parsed.words, ["계획"])
+        self.assertTrue(parsed.matches_name("가 계획.hwpx", is_dir=False))
+        self.assertFalse(parsed.matches_name("가 계획 초안.hwpx", is_dir=False))
+        self.assertFalse(parsed.matches_name("임시 계획.hwpx", is_dir=False))
+        self.assertEqual(name_query.parse("계획 -").words, ["계획"])
+        self.assertEqual(name_query.parse("-초안 -").words, [])
+        self.assertTrue(name_query.parse("-초안").searchable)
 
     def test_unknown_values_do_not_match(self):
         from docfit_core.timemachine import name_query
@@ -126,6 +138,44 @@ class FileSearchSyntaxTest(FileSearchNamesIndexTest):
         self.assertNotIn("query_notice", plain)
 
 
+class FileSearchMinusTest(FileSearchNamesIndexTest):
+    """QMINUS1: '이름 찾기'의 본문 색인 쪽과 파일명 색인 쪽이 -낱말을 같은 규칙(제외)으로 읽는다."""
+
+    def asked(self, query):
+        self.names.requests.clear()
+        self.search(query)
+        return {request["text"].split(" path:")[0] for request in self.names.requests}
+
+    def test_minus_word_excludes_from_both_sources(self):
+        self.make("가 계획.hwpx")
+        self.make("가 계획 초안.hwpx")
+        for name in ("나 계획.txt", "나 계획 초안.txt"):
+            self.index(self.make(name, b"synthetic", listed=False))
+        both = ["가 계획.hwpx", "나 계획.txt"]
+        self.assertEqual(self.names_of("계획 -초안"), both)
+        self.assertEqual(self.names_of("계획 !초안"), both)
+        self.assertEqual(self.names_of("-초안 계획"), both)
+        self.assertEqual(self.names_of("계획 -초안 -가"), ["나 계획.txt"])
+        self.assertEqual(self.names_of("계획 -"), self.names_of("계획"))
+        # 제외 낱말을 찾을 낱말로 보내지 않는다.
+        self.assertEqual(self.asked("계획 -초안"), {"계획"})
+
+    def test_lone_minus_finds_the_character(self):
+        self.make("설계-도면.hwpx")
+        self.index(self.make("다-른 계획.txt", b"synthetic", listed=False))
+        self.make("가 계획.hwpx")
+        self.assertEqual(self.names_of("-"), ["다-른 계획.txt", "설계-도면.hwpx"])
+        self.assertEqual(self.names_of("계획 -"), ["가 계획.hwpx", "다-른 계획.txt"])
+
+    def test_exclusion_only_lists_the_rest(self):
+        self.make("가 계획.hwpx")
+        self.make("가 계획 초안.hwpx")
+        self.index(self.make("나 초안.txt", b"synthetic", listed=False))
+        self.index(self.make("나 결산.txt", b"synthetic", listed=False))
+        # 조사 폴더(본문 색인의 폴더 목록)도 이름에 '초안'이 없어 나온다.
+        self.assertEqual(self.names_of("-초안"), ["조사 폴더", "가 계획.hwpx", "나 결산.txt"])
+
+
 class ExtraFolderSyntaxTest(unittest.TestCase):
     def test_memory_listing_uses_the_same_syntax(self):
         from docfit_app.extra_name_folders import ExtraNameFolders
@@ -146,6 +196,8 @@ class ExtraFolderSyntaxTest(unittest.TestCase):
         self.assertEqual(found("*.hwpx"), ["가 계획.hwpx"])
         self.assertEqual(found("size:>1kb"), ["가 계획.hwpx"])
         self.assertEqual(found("(나|폴더)"), ["계획 폴더", "나 계획.pdf"])
+        self.assertEqual(found("계획 -나"), ["계획 폴더", "가 계획.hwpx"])
+        self.assertEqual(found("계획 -"), found("계획"))
 
 
 class TimelineSyntaxTest(unittest.TestCase):
@@ -195,6 +247,7 @@ class TimelineNoticeTest(FileSearchNamesIndexTest):
 for _name in [n for n in dir(FileSearchNamesIndexTest) if n.startswith("test_")]:
     setattr(FileSearchSyntaxTest, _name, None)
     setattr(TimelineNoticeTest, _name, None)
+    setattr(FileSearchMinusTest, _name, None)
 del FileSearchNamesIndexTest
 
 if __name__ == "__main__":
