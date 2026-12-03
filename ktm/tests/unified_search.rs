@@ -95,10 +95,11 @@ fn seeded_thousand_documents_have_exact_tiers_order_identity_and_evidence() {
                 // group and must never enter the document intersection.
                 assert_eq!(ids, [901, 904, 903, 902]);
                 assert_eq!(rows[0].match_kinds, [ResultKind::Names]);
+                // UNIFIED3: 902~904는 일반 본문(위계 8) 문단에서만 일치하므로 위계가 아닌 본문 단이다.
                 assert!(
                     rows[1..]
                         .iter()
-                        .all(|r| r.match_kinds == [ResultKind::Hierarchy])
+                        .all(|r| r.match_kinds == [ResultKind::Body])
                 );
                 assert_eq!(snapshots[2].answer.groups, ["2026", "공사 계약"]);
             }

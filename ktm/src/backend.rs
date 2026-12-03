@@ -1222,8 +1222,15 @@ pub fn pipe_names_snapshot(name: &str, query: &str, sort: &str, related: bool) -
     let bytes = pipe_call_with_timeout(name,
         &json!({"command":"names_snapshot","id":1,"text":query,"sort":sort,"related":related}),
         PIPE_SEARCH_TIMEOUT)?;
-    decode_names_snapshot(&bytes, query, related)
+    decode_names_snapshot(&bytes, query, related).map_err(|e| {
+        // UNIFIED3: 옛 서비스는 모르는 명령을 `bad request: unknown variant ...`로 답한다. 날 오류 대신 안내한다.
+        if e.contains("unknown variant") && e.contains("names_snapshot") { OLD_SERVICE_NO_SNAPSHOT.to_owned() } else { e }
+    })
 }
+
+/// 전수 조회 명령(`names_snapshot`, UNIFIED2)이 없는 옛 색인 서비스.
+pub const OLD_SERVICE_NO_SNAPSHOT: &str =
+    "색인 서비스가 예전 버전이라 통합 검색에 필요한 파일명 전체 조회를 하지 못합니다. 설정에서 색인 서비스를 새 버전으로 다시 설치해 주세요.";
 
 pub fn decode_names_snapshot(bytes: &[u8], query: &str, related: bool) -> Result<Answer> {
     let mut rows = decode_names(bytes)?;
