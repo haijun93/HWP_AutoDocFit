@@ -9,6 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("searchq1_corpus", ROOT / "scripts" / "searchq1_corpus.py")
 gen = importlib.util.module_from_spec(_spec)
+import sys as _sys
+_sys.modules["searchq1_corpus"] = gen
 _spec.loader.exec_module(gen)
 
 REQUIRED_TYPES = {
