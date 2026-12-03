@@ -18,15 +18,16 @@ import time
 from urllib.parse import urlparse, urljoin, quote
 import webbrowser
 
-from docfit_core.network_policy import offline_mode, settings_folder
+from docfit_core.network_policy import gitlab_enabled, offline_mode, settings_folder
 from docfit_core import update_signature
 from docfit_core.updater import verify_download
 
 RAW = "https://gitlab.aigov.go.kr/haijun93/hwp_autodocfit/-/raw/downloads/"
 INTERNAL_HOST = "gitlab.aigov.go.kr"
-DOWNLOAD_PAGE = "https://gitlab.aigov.go.kr/haijun93/hwp_autodocfit/-/tree/downloads"
+DOWNLOAD_PAGE = "https://github.com/haijun93/hwp-auto-docfit/releases/latest"
 GITHUB_API = "https://api.github.com/repos/haijun93/hwp-auto-docfit/releases/latest"
 BUSY = {"checking", "downloading", "installing"}
+OFFLINE_NOTICE = "폐쇄망 모드에서는 자동 업데이트를 쓰지 않아요. 설치 파일을 직접 받아 설치해 주세요."
 
 
 def _error_line(error):
@@ -76,11 +77,14 @@ def parse_sha256sums(body):
     return result
 
 
-def validate_url(url):
+def validate_url(url, gitlab=None):
     parsed = urlparse(str(url))
     host = (parsed.hostname or "").lower()
     if (parsed.scheme != "https" or parsed.username or parsed.password or
             parsed.port not in (None, 443) or not (host in ("gitlab.aigov.go.kr", "api.github.com", "github.com") or host.endswith(".githubusercontent.com"))):
+        raise ValueError("허용되지 않은 업데이트 URL입니다.")
+    if host == INTERNAL_HOST and not (gitlab_enabled() if gitlab is None else gitlab):
+        # GITLABOFF1: GitLab 스위치가 꺼져 있으면 허용 호스트에서 뺀다(GitHub만 허용).
         raise ValueError("허용되지 않은 업데이트 URL입니다.")
     return str(url)
 
@@ -144,8 +148,9 @@ class UpdateService:
     def __init__(self, current, *, http_get=http_get, clock=time.monotonic,
                  launch=subprocess.Popen, offline=offline_mode, folder=None,
                  executable=None, frozen=None, portable_install=None, exit_app=None,
-                 open_page=webbrowser.open, running=lambda: False):
+                 open_page=webbrowser.open, running=lambda: False, gitlab=gitlab_enabled):
         self.http_get, self.clock, self.launch, self.offline = http_get, clock, launch, offline
+        self.gitlab = gitlab
         self.folder = Path(folder) if folder else settings_folder()
         self.executable = Path(executable or sys.executable)
         self.frozen = bool(getattr(sys, "frozen", False)) if frozen is None else frozen
@@ -163,8 +168,16 @@ class UpdateService:
             self._state.update(changes)
 
     def _internal_only(self):
-        # 시험·관리용 DOCFIT_OFFLINE=1이면 공공기관망의 내부 GitLab에서만 받고 GitHub에는 접속하지 않는다.
+        # 시험·관리용 DOCFIT_OFFLINE=1이면 GitHub에는 접속하지 않는다. GitLab 스위치가 켜져 있으면 내부 GitLab에서만 받고,
+        # 꺼져 있으면(GITLABOFF1 기본값) 어디에서도 받지 않는다.
         return bool(self.offline())
+
+    def _sources(self):
+        """조회할 원본. GitLab 스위치(GITLABOFF1)가 꺼져 있으면 폐쇄망에서는 없음, 온라인에서는 GitHub만."""
+        gitlab = bool(self.gitlab())
+        if self._internal_only():
+            return (self._gitlab,) if gitlab else ()
+        return (self._gitlab, self._github) if gitlab else (self._github,)
 
     def state(self):
         with self._lock:
@@ -172,9 +185,14 @@ class UpdateService:
 
     @contextmanager
     def _response(self, url, timeout):
-        if self._internal_only() and urlparse(url).hostname != INTERNAL_HOST:
+        host = urlparse(url).hostname
+        if self._internal_only() and not self.gitlab():
+            raise RuntimeError(OFFLINE_NOTICE)
+        if self._internal_only() and host != INTERNAL_HOST:
             raise RuntimeError("내부 GitLab에서만 업데이트를 받도록 설정되어 있습니다.")
-        response = self.http_get(validate_url(url), {"User-Agent": f"HWP-AutoDocFit/{self._state['current']}"}, timeout)
+        if host == INTERNAL_HOST and not self.gitlab():
+            raise RuntimeError("GitLab 업데이트 경로가 꺼져 있습니다.")
+        response = self.http_get(validate_url(url, self.gitlab()), {"User-Agent": f"HWP-AutoDocFit/{self._state['current']}"}, timeout)
         try:
             yield response
         finally:
@@ -215,7 +233,7 @@ class UpdateService:
         size = int(item.get("size", 0))
         if name != expected or size <= 0 or not re.fullmatch(r"[0-9a-f]{64}", digest):
             raise ValueError("업데이트 파일 이름·크기·SHA-256 정보가 올바르지 않습니다.")
-        return dict(name=name, size=size, sha256=digest, url=validate_url(item.get("url") or RAW + quote(name) + "?inline=false"))
+        return dict(name=name, size=size, sha256=digest, url=validate_url(item.get("url") or RAW + quote(name) + "?inline=false", self.gitlab()))
 
     def _gitlab(self):
         data = json.loads(self._read(RAW + "latest.json?inline=false"))
@@ -246,9 +264,14 @@ class UpdateService:
         return dict(version=version, files=files, notes=extract_notes(data.get("body", "")), source="GitHub")
 
     def _refresh(self):
+        sources = self._sources()
+        if not sources:
+            # 폐쇄망 + GitLab 꺼짐: 네트워크에 접속하지 않고 안내만 한다(실패가 아님).
+            self._set(step="offline", percent=0, message=OFFLINE_NOTICE)
+            return False
         self._set(step="checking", percent=0, message="새 버전을 확인하고 있어요…")
         results, rejected = [], None
-        for read in (self._gitlab,) if self._internal_only() else (self._gitlab, self._github):
+        for read in sources:
             try:
                 self._metadata_deadline = self.clock() + 8
                 results.append(read())

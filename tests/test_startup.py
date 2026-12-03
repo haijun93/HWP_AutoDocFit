@@ -256,15 +256,56 @@ class StartupTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 fetch()
 
+    def test_legacy_update_paths_skip_gitlab_when_switch_off(self):
+        # GITLABOFF1(2026-12-03): 옛 화면 업데이트 경로(통합 조회·단일 조회 기본 주소)는 GitLab 을 부르지 않는다.
+        ns = self._updater_namespace("legacy_gitlab_off_test")
+        fetch_all, fetch_one = ns["_최신_릴리스_통합_조회"], ns["_최신_릴리스_조회"]
+        asked, got = [], []
+
+        def fake(timeout=8, api_url=None):
+            asked.append(api_url)
+            return {"tag_name": "v1.73", "assets": []}
+
+        class Response:
+            _docfit_connection = type("C", (), {"close": lambda self: None})()
+            def read(self):
+                return b'{"tag_name": "v1.73", "assets": []}'
+
+        def http_get(url, headers, timeout):
+            got.append(url)
+            return Response()
+        with patch.dict(os.environ, {"DOCFIT_GITLAB_ENABLED": "0"}):
+            with patch.dict(fetch_all.__globals__, {"_최신_릴리스_조회": fake}):
+                self.assertEqual(fetch_all()["update_source"], "GitHub")
+            with patch.dict(fetch_one.__globals__, {"_업데이트_HTTP_GET": http_get}):
+                fetch_one()
+        self.assertEqual([ns["GITHUB_UPDATE_API_URL"]], asked)
+        self.assertEqual([ns["GITHUB_UPDATE_API_URL"]], got)
+        self.assertFalse([url for url in asked + got if "gitlab" in url])
+
+        asked.clear(), got.clear()
+        with patch.dict(os.environ, {"DOCFIT_GITLAB_ENABLED": "1"}):
+            with patch.dict(fetch_all.__globals__, {"_최신_릴리스_조회": fake}):
+                self.assertEqual(fetch_all()["update_source"], "GitLab")
+            with patch.dict(fetch_one.__globals__, {"_업데이트_HTTP_GET": http_get}):
+                fetch_one()
+        self.assertEqual([ns["UPDATE_API_URL"], ns["GITHUB_UPDATE_API_URL"]], asked)
+        self.assertEqual([ns["UPDATE_API_URL"]], got)
+
     def test_update_url_allows_github_and_blocks_others(self):
         validate = self._updater_namespace("update_url_test")["_업데이트_URL_검증"]
         for ok in (
             "https://api.github.com/repos/a/b/releases/latest",
             "https://github.com/a/b/releases/download/v1/x.exe",
             "https://release-assets.githubusercontent.com/x",
-            "https://gitlab.aigov.go.kr/api/v4/x",
         ):
             self.assertEqual(validate(ok), ok)
+        # GITLABOFF1(2026-12-03): GitLab 주소는 스위치를 켤 때만 허용한다.
+        with patch.dict(os.environ, {"DOCFIT_GITLAB_ENABLED": "1"}):
+            self.assertEqual(validate("https://gitlab.aigov.go.kr/api/v4/x"), "https://gitlab.aigov.go.kr/api/v4/x")
+        with patch.dict(os.environ, {"DOCFIT_GITLAB_ENABLED": "0"}):
+            with self.assertRaises(ValueError):
+                validate("https://gitlab.aigov.go.kr/api/v4/x")
         for bad in (
             "http://github.com/x",
             "https://evilgithub.com/x",

@@ -53,6 +53,9 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             허용 = 호스트 in _업데이트_허용_호스트들 or any(
                 호스트.endswith(접미사) for 접미사 in _업데이트_허용_호스트_접미사
             )
+            from docfit_core.network_policy import gitlab_enabled
+            if 호스트 == _업데이트_허용_호스트 and not gitlab_enabled():
+                허용 = False   # GITLABOFF1: GitLab 스위치가 꺼져 있으면 허용 호스트에서 뺀다.
             if parsed.scheme != "https" or not 허용:
                 raise ValueError("허용되지 않은 업데이트 URL입니다.")
             return str(url)
@@ -135,8 +138,10 @@ def _install(*, _docfit_namespace, _docfit_symbol):
         return bind_function(_버전_튜플, _docfit_namespace)
     if _docfit_symbol == '_최신_릴리스_조회':
         def _최신_릴리스_조회(timeout=8, api_url=None):
+            from docfit_core.network_policy import gitlab_enabled
+            기본_주소 = UPDATE_API_URL if gitlab_enabled() else GITHUB_UPDATE_API_URL   # GITLABOFF1
             try:
-                응답 = _업데이트_HTTP_GET(api_url or UPDATE_API_URL, {
+                응답 = _업데이트_HTTP_GET(api_url or 기본_주소, {
                     "Accept": "application/json",
                     "User-Agent": f"HWP-AutoDocFit/{APP_VERSION}",
                 }, timeout)
@@ -178,7 +183,9 @@ def _install(*, _docfit_namespace, _docfit_symbol):
             한쪽만 실패하면 다른 쪽 결과를 쓰고, 둘 다 실패하면 오류를 낸다.
             버전이 같으면 GitLab(사내 배포선)을 우선한다.
             """
-            원본들 = (("GitLab", UPDATE_API_URL), ("GitHub", GITHUB_UPDATE_API_URL))
+            from docfit_core.network_policy import gitlab_enabled
+            # GITLABOFF1(2026-12-03): GitLab 스위치가 꺼져 있으면 GitLab 원본을 목록에서 뺀다.
+            원본들 = ((("GitLab", UPDATE_API_URL),) if gitlab_enabled() else ()) + (("GitHub", GITHUB_UPDATE_API_URL),)
             결과들, 오류들 = [], []
             for 이름, 주소 in 원본들:
                 try:

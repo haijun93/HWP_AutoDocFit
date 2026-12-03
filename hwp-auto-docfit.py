@@ -407,10 +407,12 @@ from docfit_core import (
 # ============================================================
 
 APP_NAME = "한글편집 후처리"
-PROJECT_URL = "https://gitlab.aigov.go.kr/haijun93/hwp_autodocfit"
+PROJECT_URL = "https://github.com/haijun93/hwp-auto-docfit"
 UPDATE_API_URL = "https://gitlab.aigov.go.kr/api/v4/projects/haijun93%2Fhwp_autodocfit/releases/permalink/latest"
 GITHUB_UPDATE_API_URL = "https://api.github.com/repos/haijun93/hwp-auto-docfit/releases/latest"
 UPDATE_ASSET_NAME = "HWP_AutoDocFit.exe"
+# GITLABOFF1(2026-12-03): GitLab 원본·허용 호스트는 docfit_core.network_policy.gitlab_enabled()가 꺼져 있으면
+# 실행 중에 빠진다(docfit_engine.com_driver). 다시 켜는 방법은 network_policy 의 GITLAB_ENABLED 참고.
 _업데이트_허용_호스트 = "gitlab.aigov.go.kr"
 # GitHub 릴리스 파일은 github.com에서 githubusercontent.com 계열 주소로 넘어간다(리디렉션).
 _업데이트_허용_호스트들 = (_업데이트_허용_호스트, "api.github.com", "github.com")
