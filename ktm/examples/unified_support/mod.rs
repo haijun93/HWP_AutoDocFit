@@ -253,6 +253,8 @@ pub fn serve(corpus: Corpus, pipe: &str) -> Result<(), String> {
             let items: Vec<_> = answer.rows.iter().map(|r| json!({"name":r.name,"dir":r.parent,"is_dir":false,"size":256,"mtime":r.date})).collect();
             let response =
                 serde_json::to_vec(&json!({"ok":true,"result":{"total":items.len(),"complete":snapshot,"items":items,
+                    // 새 파일명 문법(QSYNTAX1)을 아는 서비스처럼 답한다.
+                    "syntax":kfind_core::name_syntax::SYNTAX_VERSION,
                     // 실제 서비스처럼 연관 검색 요청에는 묶음 지원을 표시한다.
                     "related_groups":request["command"] == "names_related" || request["related"] == true}})).unwrap();
             file.write_all(&(response.len() as u32).to_le_bytes())

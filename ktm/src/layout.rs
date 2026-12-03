@@ -1003,6 +1003,58 @@ pub fn calc_content_top(head: i32, search: i32, tabs: i32, options: i32, filters
     b.summary.bottom + if has_ac { ac } else { 0 }
 }
 
+/// 경로 줄임 자리(UNIFIED3, 창의 `fit_path`). `dx`는 글자별 누적 폭(GetTextExtentExPoint)이다. 앞 `head`글자와
+/// `tail..`을 남겨 `budget`(“...” 폭을 뺀 폭) 안에 들게 한다. 마지막 `\`부터는 되도록 남기고(`DT_PATH_ELLIPSIS`와
+/// 같은 모양), 그것도 넘치면 끝쪽만 남긴다. 대리 쌍은 가르지 않는다.
+pub fn path_ellipsis_cut(w: &[u16], dx: &[i32], budget: i32) -> (usize, usize) {
+    let n = w.len().min(dx.len());
+    let width = |a: usize, b: usize| if b <= a { 0 } else { dx[b - 1] - if a == 0 { 0 } else { dx[a - 1] } };
+    let sep = w[..n].iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/')).unwrap_or(0);
+    let (mut head, mut tail) = (0, n);
+    if sep > 0 && width(sep, n) <= budget {
+        tail = sep;
+        while head < sep && width(0, head + 1) + width(sep, n) <= budget {
+            head += 1;
+        }
+    } else {
+        while tail > 0 && width(tail - 1, n) <= budget {
+            tail -= 1;
+        }
+    }
+    if head > 0 && (0xD800..0xDC00).contains(&w[head - 1]) {
+        head -= 1;
+    }
+    if tail < n && (0xDC00..0xE000).contains(&w[tail]) {
+        tail += 1;
+    }
+    (head, tail)
+}
+
+#[cfg(test)]
+mod path_ellipsis_tests {
+    use super::path_ellipsis_cut;
+
+    fn cut(s: &str, budget: i32) -> String {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        let dx: Vec<i32> = (1..=w.len() as i32).map(|i| i * 10).collect();
+        let (head, tail) = path_ellipsis_cut(&w, &dx, budget);
+        assert!(head <= tail);
+        format!("{}...{}", String::from_utf16_lossy(&w[..head]), String::from_utf16_lossy(&w[tail..]))
+    }
+
+    #[test]
+    fn keeps_the_last_folder_and_as_much_of_the_front_as_fits() {
+        // 글자 10폭. 마지막 칸 `\계약`(3글자) + 앞 4글자.
+        assert_eq!(cut(r"C:\업무\2026\계약", 70), r"C:\업...\계약");
+        // 마지막 칸도 넘치면 끝쪽을 남긴다.
+        assert_eq!(cut(r"C:\아주긴마지막폴더이름", 40), "...폴더이름");
+        assert_eq!(cut("구분자없는긴글", 30), "...는긴글");
+        assert_eq!(cut(r"C:\a", -5), "...");
+        // 대리 쌍(😀)을 가르지 않는다.
+        assert_eq!(cut("😀😀😀", 25), "...😀");
+    }
+}
+
 #[cfg(test)]
 mod content_top_tests {
     use super::*;

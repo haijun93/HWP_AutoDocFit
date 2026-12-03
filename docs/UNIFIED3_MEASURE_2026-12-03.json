@@ -1,0 +1,1902 @@
+{
+ "card": "UNIFIED3",
+ "date": "2026-12-03",
+ "base_commit": "d9539353",
+ "first_paint": {
+  "clock": "SetWindowText 직전 → 첫 파일명 결과의 GDI EndPaint(probe_input_to_names_paint_ms). DWM·물리 키·IME 제외",
+  "corpus": "unified_support 합성 TXT 1,000개(seed 20261124)·합성 파일명 파이프·본문 mmap. 회차마다 새 코퍼스·새 격리 KTM_TEST_ROOT",
+  "method": "전·후 실행 파일을 번갈아 5회씩. '전'은 기준 커밋 + 측정 질의 목록(KTM_MEASURE_QUERIES)만 더한 판",
+  "binary_sha256": {
+   "before": "4be7694c52599ea3f7de3c12ac5ed654f4975aa04048707fd4c4d7e5c123ea61",
+   "after_round1": "d6879b0ba889e2c198339ac77529fd3ff4044f34db177f9b3674e446c17dd087",
+   "after_final": "1afd0ed1fffbc04f335ebccb69e6064817d9f62d9ff55a343f8e95372582a98d",
+   "fixture": "ed8554ecdaa3ef929cec3389c1fe62aa10d222419356a7aabe64deaca9f719d0"
+  },
+  "other_system_load_controlled": false,
+  "rounds": [
+   {
+    "round": 1,
+    "note": "가장 조용한 회차. 이후 회차보다 '후' 실행 파일에 DT_NOCLIP·연관 칩 배치 재사용 2가지가 빠진 직전 판",
+    "queries": {
+     "예산집행": {
+      "first_paint_ms_before": [
+       28.535,
+       32.8709,
+       32.1692,
+       31.1951,
+       25.2127
+      ],
+      "first_paint_ms_after": [
+       17.8446,
+       16.6264,
+       17.4751,
+       14.0084,
+       15.3982
+      ],
+      "median_before": 31.1951,
+      "median_after": 16.6264,
+      "under_16ms_before": 0,
+      "under_16ms_after": 2,
+      "complete_paint_median_before": 77.4239,
+      "complete_paint_median_after": 44.2753,
+      "first_page_kinds_before": {
+       "[Names]": 20,
+       "[Hierarchy]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 20,
+       "[Hierarchy]": 20,
+       "[Body]": 40
+      }
+     },
+     "2026; 공사 계약": {
+      "first_paint_ms_before": [
+       15.1606,
+       19.4936,
+       16.1531,
+       17.1703,
+       15.4233
+      ],
+      "first_paint_ms_after": [
+       15.4945,
+       14.5055,
+       14.2797,
+       11.1225,
+       17.8516
+      ],
+      "median_before": 16.1531,
+      "median_after": 14.5055,
+      "under_16ms_before": 2,
+      "under_16ms_after": 4,
+      "complete_paint_median_before": 70.0239,
+      "complete_paint_median_after": 53.5825,
+      "first_page_kinds_before": {
+       "[Names]": 1,
+       "[Hierarchy]": 3
+      },
+      "first_page_kinds_after": {
+       "[Names]": 1,
+       "[Body]": 3
+      }
+     },
+     "합성문서": {
+      "first_paint_ms_before": [
+       25.794,
+       32.4497,
+       28.7612,
+       26.6625,
+       34.1393
+      ],
+      "first_paint_ms_after": [
+       23.9127,
+       16.6984,
+       17.3437,
+       16.2994,
+       19.4738
+      ],
+      "median_before": 28.7612,
+      "median_after": 17.3437,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 108.1579,
+      "complete_paint_median_after": 76.185,
+      "first_page_kinds_before": {
+       "[Names]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 80
+      }
+     },
+     "일반 기록": {
+      "first_paint_ms_before": [
+       11.0874,
+       14.183,
+       11.043,
+       11.4655,
+       10.6671
+      ],
+      "first_paint_ms_after": [
+       13.0399,
+       11.0965,
+       8.0909,
+       8.6315,
+       14.6919
+      ],
+      "median_before": 11.0874,
+      "median_after": 11.0965,
+      "under_16ms_before": 5,
+      "under_16ms_after": 5,
+      "complete_paint_median_before": 67.9388,
+      "complete_paint_median_after": 42.5768,
+      "first_page_kinds_before": {
+       "[Hierarchy]": 20
+      },
+      "first_page_kinds_after": {
+       "[Body]": 80
+      }
+     },
+     "없는낱말쿼리": {
+      "first_paint_ms_before": [
+       15.3376,
+       14.4777,
+       11.5723,
+       10.7317,
+       11.2235
+      ],
+      "first_paint_ms_after": [
+       10.1713,
+       8.6657,
+       8.2993,
+       10.1586,
+       9.6367
+      ],
+      "median_before": 11.5723,
+      "median_after": 9.6367,
+      "under_16ms_before": 5,
+      "under_16ms_after": 5,
+      "complete_paint_median_before": 42.2857,
+      "complete_paint_median_after": 37.6481,
+      "first_page_kinds_before": {},
+      "first_page_kinds_after": {}
+     },
+     "*.txt": {
+      "first_paint_ms_before": [
+       34.5188,
+       28.4519,
+       26.916,
+       31.8387,
+       25.5771
+      ],
+      "first_paint_ms_after": [
+       16.7008,
+       14.84,
+       15.0835,
+       14.7764,
+       18.7828
+      ],
+      "median_before": 28.4519,
+      "median_after": 15.0835,
+      "under_16ms_before": 0,
+      "under_16ms_after": 3,
+      "complete_paint_median_before": 113.6852,
+      "complete_paint_median_after": 78.0429,
+      "first_page_kinds_before": {
+       "[Names]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 80
+      }
+     }
+    },
+    "idle_private_working_set_before": [
+     3821568,
+     3686400,
+     3620864,
+     3940352,
+     3715072
+    ],
+    "idle_private_working_set_after": [
+     4284416,
+     4071424,
+     4288512,
+     3964928,
+     3903488
+    ],
+    "idle_cpu_ms_before": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "idle_cpu_ms_after": [
+     0.0,
+     15.625,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "round": 2,
+    "note": "외부 부하로 '전' 표본이 최대 218ms까지 흔들린 회차(참고용)",
+    "queries": {
+     "예산집행": {
+      "first_paint_ms_before": [
+       34.4451,
+       36.0042,
+       94.6275,
+       53.8127,
+       133.9715
+      ],
+      "first_paint_ms_after": [
+       21.5833,
+       21.9673,
+       29.4574,
+       61.1064,
+       50.0066
+      ],
+      "median_before": 53.8127,
+      "median_after": 29.4574,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 134.5942,
+      "complete_paint_median_after": 74.7416,
+      "first_page_kinds_before": {
+       "[Names]": 20,
+       "[Hierarchy]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 20,
+       "[Hierarchy]": 20,
+       "[Body]": 40
+      }
+     },
+     "2026; 공사 계약": {
+      "first_paint_ms_before": [
+       17.9972,
+       22.3375,
+       111.8048,
+       27.4684,
+       71.5098
+      ],
+      "first_paint_ms_after": [
+       20.0396,
+       20.9023,
+       21.8333,
+       61.1182,
+       28.6237
+      ],
+      "median_before": 27.4684,
+      "median_after": 21.8333,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 120.6405,
+      "complete_paint_median_after": 79.7975,
+      "first_page_kinds_before": {
+       "[Names]": 1,
+       "[Hierarchy]": 3
+      },
+      "first_page_kinds_after": {
+       "[Names]": 1,
+       "[Body]": 3
+      }
+     },
+     "합성문서": {
+      "first_paint_ms_before": [
+       35.8645,
+       44.3117,
+       116.5575,
+       52.7463,
+       218.4919
+      ],
+      "first_paint_ms_after": [
+       26.545,
+       26.0708,
+       28.8568,
+       63.0148,
+       48.733
+      ],
+      "median_before": 52.7463,
+      "median_after": 28.8568,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 216.0991,
+      "complete_paint_median_after": 128.9582,
+      "first_page_kinds_before": {
+       "[Names]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 80
+      }
+     },
+     "일반 기록": {
+      "first_paint_ms_before": [
+       12.4406,
+       15.5202,
+       55.47,
+       19.9631,
+       67.2205
+      ],
+      "first_paint_ms_after": [
+       14.2204,
+       13.4789,
+       13.7582,
+       51.3071,
+       81.5362
+      ],
+      "median_before": 19.9631,
+      "median_after": 14.2204,
+      "under_16ms_before": 2,
+      "under_16ms_after": 3,
+      "complete_paint_median_before": 122.0603,
+      "complete_paint_median_after": 74.9396,
+      "first_page_kinds_before": {
+       "[Hierarchy]": 20
+      },
+      "first_page_kinds_after": {
+       "[Body]": 80
+      }
+     },
+     "없는낱말쿼리": {
+      "first_paint_ms_before": [
+       15.037,
+       12.5953,
+       22.9133,
+       18.1129,
+       135.2579
+      ],
+      "first_paint_ms_after": [
+       12.1234,
+       13.2712,
+       12.4972,
+       80.4433,
+       64.0216
+      ],
+      "median_before": 18.1129,
+      "median_after": 13.2712,
+      "under_16ms_before": 2,
+      "under_16ms_after": 3,
+      "complete_paint_median_before": 75.6632,
+      "complete_paint_median_after": 66.4471,
+      "first_page_kinds_before": {},
+      "first_page_kinds_after": {}
+     },
+     "*.txt": {
+      "first_paint_ms_before": [
+       31.7431,
+       49.9468,
+       125.8475,
+       69.0656,
+       210.1144
+      ],
+      "first_paint_ms_after": [
+       21.2396,
+       22.112,
+       24.3176,
+       82.6354,
+       46.4567
+      ],
+      "median_before": 69.0656,
+      "median_after": 24.3176,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 243.5756,
+      "complete_paint_median_after": 127.3565,
+      "first_page_kinds_before": {
+       "[Names]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 80
+      }
+     }
+    },
+    "idle_private_working_set_before": [
+     3788800,
+     3661824,
+     3518464,
+     3444736,
+     3510272
+    ],
+    "idle_private_working_set_after": [
+     4243456,
+     4145152,
+     4456448,
+     3866624,
+     3960832
+    ],
+    "idle_cpu_ms_before": [
+     0.0,
+     15.625,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "idle_cpu_ms_after": [
+     15.625,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "round": 3,
+    "note": "최종 실행 파일. PC 전체가 1회차보다 느려진 상태('전' 예산집행 중앙값 31→56ms)",
+    "queries": {
+     "예산집행": {
+      "first_paint_ms_before": [
+       46.725,
+       60.1167,
+       121.7707,
+       55.3912,
+       55.7844
+      ],
+      "first_paint_ms_after": [
+       22.6134,
+       28.6305,
+       85.4345,
+       27.1406,
+       22.8354
+      ],
+      "median_before": 55.7844,
+      "median_after": 27.1406,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 153.6145,
+      "complete_paint_median_after": 77.4212,
+      "first_page_kinds_before": {
+       "[Names]": 20,
+       "[Hierarchy]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 20,
+       "[Hierarchy]": 20,
+       "[Body]": 40
+      }
+     },
+     "2026; 공사 계약": {
+      "first_paint_ms_before": [
+       25.0082,
+       31.6486,
+       30.6952,
+       29.8395,
+       29.3068
+      ],
+      "first_paint_ms_after": [
+       21.8498,
+       26.1418,
+       69.8652,
+       26.3784,
+       21.6196
+      ],
+      "median_before": 29.8395,
+      "median_after": 26.1418,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 143.7442,
+      "complete_paint_median_after": 96.2236,
+      "first_page_kinds_before": {
+       "[Names]": 1,
+       "[Hierarchy]": 3
+      },
+      "first_page_kinds_after": {
+       "[Names]": 1,
+       "[Body]": 3
+      }
+     },
+     "합성문서": {
+      "first_paint_ms_before": [
+       46.951,
+       55.1522,
+       126.1172,
+       57.4081,
+       54.1194
+      ],
+      "first_paint_ms_after": [
+       27.3902,
+       31.816,
+       64.4332,
+       30.6587,
+       24.9993
+      ],
+      "median_before": 55.1522,
+      "median_after": 30.6587,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 239.4434,
+      "complete_paint_median_after": 147.3423,
+      "first_page_kinds_before": {
+       "[Names]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 80
+      }
+     },
+     "일반 기록": {
+      "first_paint_ms_before": [
+       17.6115,
+       21.0966,
+       78.1531,
+       21.2753,
+       20.6823
+      ],
+      "first_paint_ms_after": [
+       14.2932,
+       16.7158,
+       75.1664,
+       15.7457,
+       15.2274
+      ],
+      "median_before": 21.0966,
+      "median_after": 15.7457,
+      "under_16ms_before": 0,
+      "under_16ms_after": 3,
+      "complete_paint_median_before": 143.6604,
+      "complete_paint_median_after": 83.4217,
+      "first_page_kinds_before": {
+       "[Hierarchy]": 20
+      },
+      "first_page_kinds_after": {
+       "[Body]": 80
+      }
+     },
+     "없는낱말쿼리": {
+      "first_paint_ms_before": [
+       16.1516,
+       22.9076,
+       64.4518,
+       25.6255,
+       20.4608
+      ],
+      "first_paint_ms_after": [
+       13.2778,
+       16.755,
+       72.4462,
+       15.8094,
+       13.0226
+      ],
+      "median_before": 22.9076,
+      "median_after": 15.8094,
+      "under_16ms_before": 0,
+      "under_16ms_after": 3,
+      "complete_paint_median_before": 92.8874,
+      "complete_paint_median_after": 69.304,
+      "first_page_kinds_before": {},
+      "first_page_kinds_after": {}
+     },
+     "*.txt": {
+      "first_paint_ms_before": [
+       48.0598,
+       71.4599,
+       56.515,
+       54.3081,
+       69.9965
+      ],
+      "first_paint_ms_after": [
+       24.3632,
+       40.6955,
+       30.2634,
+       26.8937,
+       27.5239
+      ],
+      "median_before": 56.515,
+      "median_after": 27.5239,
+      "under_16ms_before": 0,
+      "under_16ms_after": 0,
+      "complete_paint_median_before": 253.4018,
+      "complete_paint_median_after": 142.6345,
+      "first_page_kinds_before": {
+       "[Names]": 20
+      },
+      "first_page_kinds_after": {
+       "[Names]": 80
+      }
+     }
+    },
+    "idle_private_working_set_before": [
+     3497984,
+     3784704,
+     3620864,
+     3690496,
+     3657728
+    ],
+    "idle_private_working_set_after": [
+     4341760,
+     4333568,
+     3895296,
+     4096000,
+     4169728
+    ],
+    "idle_cpu_ms_before": [
+     0.0,
+     0.0,
+     0.0,
+     15.625,
+     0.0
+    ],
+    "idle_cpu_ms_after": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ]
+   }
+  ]
+ },
+ "ranking": {
+  "before": {
+   "queries": 38,
+   "documents": 335,
+   "folders": 25,
+   "tier_expectation_met": [
+    45,
+    72
+   ],
+   "expected_top_met": [
+    20,
+    21
+   ],
+   "labeled_docs_on_first_page": [
+    68,
+    72
+   ],
+   "queries_with_empty_body_tier": 38,
+   "leading_folder_rows_total": 30,
+   "first_page_rows_total": 126
+  },
+  "after": {
+   "queries": 38,
+   "documents": 335,
+   "folders": 25,
+   "tier_expectation_met": [
+    72,
+    72
+   ],
+   "expected_top_met": [
+    20,
+    21
+   ],
+   "labeled_docs_on_first_page": [
+    72,
+    72
+   ],
+   "queries_with_empty_body_tier": 16,
+   "leading_folder_rows_total": 13,
+   "first_page_rows_total": 135
+  },
+  "after_expected_top_missed": [
+   "예산 집행"
+  ],
+  "known_top_differences": [
+   {
+    "query": "예산 집행",
+    "why": "이름 색인 관련도는 낱말이 이름 맨 앞에서 시작하는 '예산집행 현황(3월).xlsx'를 앞에 둔다(파일명 탭과 같은 순서). 이름 색인 순위는 바꾸지 않았다."
+   }
+  ],
+  "cases": [
+   {
+    "query": "예산 집행",
+    "totals_before": [
+     3,
+     6,
+     0
+    ],
+    "totals_after": [
+     3,
+     2,
+     4
+    ],
+    "first_page_rows_before": 9,
+    "first_page_rows_after": 9,
+    "leading_folders_before": 1,
+    "leading_folders_after": 1,
+    "tier_mismatches_before": [
+     {
+      "doc": "세입 전망 보고.hwp",
+      "got": "위계",
+      "want": "본문"
+     },
+     {
+      "doc": "회의록_2026-03-12.hwp",
+      "got": "위계",
+      "want": "본문"
+     },
+     {
+      "doc": "주민참여예산 운영 결과.hwp",
+      "got": "위계",
+      "want": "본문"
+     },
+     {
+      "doc": "예산 설명 자료.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "예산 집행/ [파일명]",
+     "예산집행 현황(3월).xlsx [파일명]",
+     "2026년 예산 집행 계획.hwp [파일명]",
+     "추경 편성 검토.hwp [위계]",
+     "성과지표 관리 계획.hwpx [위계]",
+     "예산 설명 자료.hwp [본문]",
+     "주민참여예산 운영 결과.hwp [본문]",
+     "회의록_2026-03-12.hwp [본문]",
+     "세입 전망 보고.hwp [본문]"
+    ]
+   },
+   {
+    "query": "예산집행",
+    "totals_before": [
+     3,
+     6,
+     0
+    ],
+    "totals_after": [
+     3,
+     2,
+     4
+    ],
+    "first_page_rows_before": 9,
+    "first_page_rows_after": 9,
+    "leading_folders_before": 1,
+    "leading_folders_after": 1,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "예산 집행/ [파일명]",
+     "예산집행 현황(3월).xlsx [파일명]",
+     "2026년 예산 집행 계획.hwp [파일명]",
+     "추경 편성 검토.hwp [위계]",
+     "성과지표 관리 계획.hwpx [위계]",
+     "예산 설명 자료.hwp [본문]",
+     "주민참여예산 운영 결과.hwp [본문]",
+     "회의록_2026-03-12.hwp [본문]",
+     "세입 전망 보고.hwp [본문]"
+    ]
+   },
+   {
+    "query": "공사 계약",
+    "totals_before": [
+     1,
+     3,
+     0
+    ],
+    "totals_after": [
+     1,
+     1,
+     2
+    ],
+    "first_page_rows_before": 4,
+    "first_page_rows_after": 4,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "물품 구매 요청.hwp",
+      "got": "위계",
+      "want": "본문"
+     },
+     {
+      "doc": "정보공개 청구 회신.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "공사 계약서_최종.hwp [파일명]",
+     "계약 심의위원회 회의록.hwp [위계]",
+     "정보공개 청구 회신.hwp [본문]",
+     "물품 구매 요청.hwp [본문]"
+    ]
+   },
+   {
+    "query": "용역 계약",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "간부회의 자료.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "용역 계약 검토 보고.hwpx [파일명]",
+     "간부회의 자료.hwp [본문]"
+    ]
+   },
+   {
+    "query": "계약",
+    "totals_before": [
+     6,
+     3,
+     0
+    ],
+    "totals_after": [
+     6,
+     0,
+     3
+    ],
+    "first_page_rows_before": 9,
+    "first_page_rows_after": 9,
+    "leading_folders_before": 3,
+    "leading_folders_after": 3,
+    "tier_mismatches_before": [
+     {
+      "doc": "정보공개 청구 회신.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "계약/ [파일명]",
+     "계약 서식/ [파일명]",
+     "계약 참고/ [파일명]",
+     "계약 심의위원회 회의록.hwp [파일명]",
+     "공사 계약서_최종.hwp [파일명]",
+     "용역 계약 검토 보고.hwpx [파일명]",
+     "정보공개 청구 회신.hwp [본문]",
+     "간부회의 자료.hwp [본문]",
+     "물품 구매 요청.hwp [본문]"
+    ]
+   },
+   {
+    "query": "민원 처리",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "회의록_2026-03-12.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "민원 처리 결과 보고.hwp [파일명]",
+     "회의록_2026-03-12.hwp [본문]"
+    ]
+   },
+   {
+    "query": "민원",
+    "totals_before": [
+     4,
+     3,
+     0
+    ],
+    "totals_after": [
+     4,
+     1,
+     2
+    ],
+    "first_page_rows_before": 7,
+    "first_page_rows_after": 7,
+    "leading_folders_before": 2,
+    "leading_folders_after": 2,
+    "tier_mismatches_before": [
+     {
+      "doc": "소음 피해 조사.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "민원/ [파일명]",
+     "민원 서식/ [파일명]",
+     "민원 처리 결과 보고.hwp [파일명]",
+     "고충민원 답변서.hwp [파일명]",
+     "주정차 단속 개선 계획.hwpx [위계]",
+     "회의록_2026-03-12.hwp [본문]",
+     "소음 피해 조사.hwp [본문]"
+    ]
+   },
+   {
+    "query": "주정차 단속",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "고충민원 답변서.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "주정차 단속 개선 계획.hwpx [파일명]",
+     "고충민원 답변서.hwp [본문]"
+    ]
+   },
+   {
+    "query": "인사발령",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "근무성적 평정 기준.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "인사발령 명단.xlsx [파일명]",
+     "근무성적 평정 기준.hwp [본문]"
+    ]
+   },
+   {
+    "query": "청렴 교육",
+    "totals_before": [
+     0,
+     2,
+     0
+    ],
+    "totals_after": [
+     0,
+     1,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "업무보고 회의록.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "교육훈련 계획.hwp [위계]",
+     "업무보고 회의록.hwp [본문]"
+    ]
+   },
+   {
+    "query": "교육훈련",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "교육훈련 계획.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "회의록",
+    "totals_before": [
+     3,
+     0,
+     0
+    ],
+    "totals_after": [
+     3,
+     0,
+     0
+    ],
+    "first_page_rows_before": 3,
+    "first_page_rows_after": 3,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "회의록_2026-03-12.hwp [파일명]",
+     "계약 심의위원회 회의록.hwp [파일명]",
+     "업무보고 회의록.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "청사 이전",
+    "totals_before": [
+     1,
+     2,
+     0
+    ],
+    "totals_after": [
+     1,
+     1,
+     1
+    ],
+    "first_page_rows_before": 3,
+    "first_page_rows_after": 3,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "주간업무 보고(3월 2주).hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "청사 이전 추진 보고.hwp [파일명]",
+     "간부회의 자료.hwp [위계]",
+     "주간업무 보고(3월 2주).hwp [본문]"
+    ]
+   },
+   {
+    "query": "재난안전",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "재난안전 대책 보고.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "침수 취약지역",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     1,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "재난안전 대책 보고.hwp [위계]"
+    ]
+   },
+   {
+    "query": "정보보안",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "개인정보 보호 계획.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "정보보안 점검 결과.hwpx [파일명]",
+     "개인정보 보호 계획.hwp [본문]"
+    ]
+   },
+   {
+    "query": "개인정보 보호",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "정보보안 점검 결과.hwpx",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "개인정보 보호 계획.hwp [파일명]",
+     "정보보안 점검 결과.hwpx [본문]"
+    ]
+   },
+   {
+    "query": "정보공개 청구",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "협조 요청 공문.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "정보공개 청구 회신.hwp [파일명]",
+     "협조 요청 공문.hwp [본문]"
+    ]
+   },
+   {
+    "query": "하자보수",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     1,
+     0
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "하자보수 이행 점검.hwp [파일명]",
+     "주간업무 보고(3월 2주).hwp [위계]"
+    ]
+   },
+   {
+    "query": "추가경정예산",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     1,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "추경 편성 검토.hwp [위계]"
+    ]
+   },
+   {
+    "query": "세입 전망",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "세입 전망 보고.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "지방세",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     0,
+     1
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "세입 전망 보고.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "세입 전망 보고.hwp [본문]"
+    ]
+   },
+   {
+    "query": "시차출퇴근제",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     1,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "유연근무 운영 지침.hwpx [위계]"
+    ]
+   },
+   {
+    "query": "복무 관리",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     0,
+     1
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "유연근무 운영 지침.hwpx",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "유연근무 운영 지침.hwpx [본문]"
+    ]
+   },
+   {
+    "query": "행사 개최",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "행사 개최 알림.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "안전 관리",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     0,
+     1
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "행사 개최 알림.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "행사 개최 알림.hwp [본문]"
+    ]
+   },
+   {
+    "query": "붙임 서식",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "붙임 서식.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "집행 잔액",
+    "totals_before": [
+     1,
+     1,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     1
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "추경 편성 검토.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "집행 잔액 정리.hwp [파일명]",
+     "추경 편성 검토.hwp [본문]"
+    ]
+   },
+   {
+    "query": "주민참여예산",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "주민참여예산 운영 결과.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "성과지표",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "성과지표 관리 계획.hwpx [파일명]"
+    ]
+   },
+   {
+    "query": "물품 구매",
+    "totals_before": [
+     1,
+     0,
+     0
+    ],
+    "totals_after": [
+     1,
+     0,
+     0
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "물품 구매 요청.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "수의계약",
+    "totals_before": [
+     0,
+     1,
+     0
+    ],
+    "totals_after": [
+     0,
+     0,
+     1
+    ],
+    "first_page_rows_before": 1,
+    "first_page_rows_after": 1,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "용역 계약 검토 보고.hwpx",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "용역 계약 검토 보고.hwpx [본문]"
+    ]
+   },
+   {
+    "query": "예산",
+    "totals_before": [
+     29,
+     5,
+     0
+    ],
+    "totals_after": [
+     29,
+     2,
+     3
+    ],
+    "first_page_rows_before": 25,
+    "first_page_rows_after": 34,
+    "leading_folders_before": 20,
+    "leading_folders_after": 3,
+    "tier_mismatches_before": [
+     {
+      "doc": "2026년 예산 집행 계획.hwp",
+      "got": null,
+      "want": "파일명"
+     },
+     {
+      "doc": "세입 전망 보고.hwp",
+      "got": "위계",
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "예산/ [파일명]",
+     "예산 2022/ [파일명]",
+     "예산 2023/ [파일명]",
+     "예산 설명 자료.hwp [파일명]",
+     "예산집행 현황(3월).xlsx [파일명]",
+     "2026년 예산 집행 계획.hwp [파일명]",
+     "주민참여예산 운영 결과.hwp [파일명]",
+     "예산 2024/ [파일명]",
+     "예산 2025/ [파일명]",
+     "예산 검토/ [파일명]",
+     "예산 교육/ [파일명]",
+     "예산 기타/ [파일명]"
+    ]
+   },
+   {
+    "query": "2026 예산",
+    "totals_before": [
+     2,
+     0,
+     0
+    ],
+    "totals_after": [
+     2,
+     0,
+     0
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 1,
+    "leading_folders_after": 1,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "2026 예산/ [파일명]",
+     "2026년 예산 집행 계획.hwp [파일명]"
+    ]
+   },
+   {
+    "query": "예산* size:>100",
+    "totals_before": [
+     2,
+     7,
+     0
+    ],
+    "totals_after": [
+     2,
+     0,
+     0
+    ],
+    "first_page_rows_before": 9,
+    "first_page_rows_after": 2,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "예산 설명 자료.hwp [파일명]",
+     "예산집행 현황(3월).xlsx [파일명]"
+    ]
+   },
+   {
+    "query": "(공사|용역) 계약",
+    "totals_before": [
+     2,
+     0,
+     0
+    ],
+    "totals_after": [
+     2,
+     1,
+     3
+    ],
+    "first_page_rows_before": 2,
+    "first_page_rows_after": 6,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [
+     {
+      "doc": "계약 심의위원회 회의록.hwp",
+      "got": null,
+      "want": "위계"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "공사 계약서_최종.hwp [파일명]",
+     "용역 계약 검토 보고.hwpx [파일명]",
+     "계약 심의위원회 회의록.hwp [위계]",
+     "정보공개 청구 회신.hwp [본문]",
+     "간부회의 자료.hwp [본문]",
+     "물품 구매 요청.hwp [본문]"
+    ]
+   },
+   {
+    "query": "*.hwpx",
+    "totals_before": [
+     5,
+     0,
+     0
+    ],
+    "totals_after": [
+     5,
+     0,
+     0
+    ],
+    "first_page_rows_before": 5,
+    "first_page_rows_after": 5,
+    "leading_folders_before": 0,
+    "leading_folders_after": 0,
+    "tier_mismatches_before": [],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "성과지표 관리 계획.hwpx [파일명]",
+     "용역 계약 검토 보고.hwpx [파일명]",
+     "유연근무 운영 지침.hwpx [파일명]",
+     "정보보안 점검 결과.hwpx [파일명]",
+     "주정차 단속 개선 계획.hwpx [파일명]"
+    ]
+   },
+   {
+    "query": "민원 dm:2026",
+    "totals_before": [
+     4,
+     0,
+     0
+    ],
+    "totals_after": [
+     4,
+     1,
+     2
+    ],
+    "first_page_rows_before": 4,
+    "first_page_rows_after": 7,
+    "leading_folders_before": 2,
+    "leading_folders_after": 2,
+    "tier_mismatches_before": [
+     {
+      "doc": "주정차 단속 개선 계획.hwpx",
+      "got": null,
+      "want": "위계"
+     },
+     {
+      "doc": "소음 피해 조사.hwp",
+      "got": null,
+      "want": "본문"
+     }
+    ],
+    "tier_mismatches_after": [],
+    "first_page_after": [
+     "민원/ [파일명]",
+     "민원 서식/ [파일명]",
+     "민원 처리 결과 보고.hwp [파일명]",
+     "고충민원 답변서.hwp [파일명]",
+     "주정차 단속 개선 계획.hwpx [위계]",
+     "회의록_2026-03-12.hwp [본문]",
+     "소음 피해 조사.hwp [본문]"
+    ]
+   }
+  ]
+ },
+ "default_on_readiness": [
+  {
+   "app": {
+    "errors": [
+     "파일명 전수 조회: 색인 서비스가 예전 버전이라 통합 검색에 필요한 파일명 전체 조회를 하지 못합니다. 설정에서 색인 서비스를 새 버전으로 다시 설치해 주세요."
+    ],
+    "incomplete": true,
+    "notice": null,
+    "summary": "1개",
+    "totals": [
+     0,
+     0,
+     1
+    ]
+   },
+   "query": "지방세",
+   "service": "Old",
+   "window": {
+    "errors": 1,
+    "incomplete": true,
+    "totals": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "app": {
+    "errors": [
+     "파일명 전수 조회: 검색 서비스(색인 서비스)에 연결할 수 없습니다. 서비스가 실행 중인지 확인해 주세요."
+    ],
+    "incomplete": true,
+    "notice": null,
+    "summary": "1개",
+    "totals": [
+     0,
+     0,
+     1
+    ]
+   },
+   "query": "지방세",
+   "service": "Missing",
+   "window": {
+    "errors": 1,
+    "incomplete": true,
+    "totals": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "app": {
+    "errors": [
+     "파일명 전수 조회: 파일명 색인을 만드는 중이라 검색을 준비하는 중입니다. 끝나는 대로 검색됩니다(바탕 화면·문서·다운로드부터 먼저 만듭니다)."
+    ],
+    "incomplete": true,
+    "notice": null,
+    "summary": "1개",
+    "totals": [
+     0,
+     0,
+     1
+    ]
+   },
+   "query": "지방세",
+   "service": "Building",
+   "window": {
+    "errors": 1,
+    "incomplete": true,
+    "totals": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "app": {
+    "errors": [
+     "파일명 전수 조회: 파일명 색인을 아직 만들지 않았습니다. 색인 프로그램이 시작되면 바탕 화면·문서·다운로드를 자동으로 색인하며, 전체 드라이브 검색은 설정에서 색인 서비스를 설치해야 합니다.(names index unavailable (empty))"
+    ],
+    "incomplete": true,
+    "notice": null,
+    "summary": "1개",
+    "totals": [
+     0,
+     0,
+     1
+    ]
+   },
+   "query": "지방세",
+   "service": "Empty",
+   "window": {
+    "errors": 1,
+    "incomplete": true,
+    "totals": [
+     0,
+     0,
+     0
+    ]
+   }
+  },
+  {
+   "app": {
+    "errors": [],
+    "incomplete": false,
+    "notice": null,
+    "summary": "1개",
+    "totals": [
+     0,
+     0,
+     1
+    ]
+   },
+   "query": "지방세",
+   "service": "ReadyNoNames",
+   "window": {
+    "errors": 0,
+    "incomplete": false,
+    "totals": [
+     0,
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "app": {
+    "errors": [],
+    "incomplete": false,
+    "notice": "검색 결과가 없습니다",
+    "summary": "0개",
+    "totals": [
+     0,
+     0,
+     0
+    ]
+   },
+   "query": "없는낱말",
+   "service": "ReadyNoNames",
+   "window": {
+    "errors": 0,
+    "incomplete": false,
+    "totals": [
+     0,
+     0,
+     0
+    ]
+   }
+  }
+ ]
+}

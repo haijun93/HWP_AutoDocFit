@@ -42,6 +42,8 @@ class UnifiedSearchController extends ChangeNotifier {
   List<String> errors = const [];
   List<int>? totals;
   String? noticeTitle, noticeDetail;
+  /// 파일명 문법 항목을 파일명 단에만 적용했다는 호스트 안내(UNIFIED3). 없으면 null.
+  String? syntaxNote;
   String summary = '';
   bool searching = false, paging = false, cancelled = false;
 
@@ -64,6 +66,7 @@ class UnifiedSearchController extends ChangeNotifier {
     errors = const [];
     totals = null;
     noticeTitle = noticeDetail = null;
+    syntaxNote = null;
     summary = '';
     searching = paging = cancelled = false;
     _generation = _next = null;
@@ -160,6 +163,8 @@ class UnifiedSearchController extends ChangeNotifier {
     noticeTitle = notice is Map ? '${notice['title']}' : null;
     noticeDetail = notice is Map ? '${notice['detail']}' : null;
     summary = '${result['summary'] ?? ''}';
+    final note = result['syntax_note'];
+    syntaxNote = note is String && note.isNotEmpty ? note : null;
     searching = event == 'part';
     if (event == 'page') {
       final raw = result['totals'];
@@ -309,6 +314,12 @@ class UnifiedResultsView extends StatelessWidget {
                 '${namesFailed ? '파일명 검색에 실패했습니다. 확인한 결과만 보입니다.' : '일부만 검색했습니다.'} '
                 '${controller.errors.join(' / ')}',
                 style: TextStyle(fontSize: 12, color: TimemachineColors.of(context).error)),
+          ),
+        if (controller.syntaxNote != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+            child: Text(controller.syntaxNote!,
+                key: const ValueKey('tm-unified-syntax-note'), style: theme.textTheme.bodySmall),
           ),
         Expanded(
           child: controller.rows.isEmpty

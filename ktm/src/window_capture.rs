@@ -392,7 +392,7 @@ unsafe fn snapshot(h: HWND, path: &Path) -> Result<(), String> {
         let mem = CreateCompatibleDC(screen);
         let bm = CreateCompatibleBitmap(screen, r.right, r.bottom);
         let old = SelectObject(mem, bm);
-        draw(h, mem, r);
+        draw(h, mem, r, r);
         // 입력칸과 결과 내 검색칸은 자식 창이라 draw에 없다: 같은 자리에 WM_PRINT로 합성한다.
         for (ed, visible) in [
             (with(|u| u.edit), true),

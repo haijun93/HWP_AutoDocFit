@@ -412,7 +412,8 @@ fn real_index_over_service_and_candidate_limits_has_exact_ownership_and_page_uni
     )
     .unwrap();
     assert!(session.errors.is_empty(), "{:?}", session.errors);
-    assert_eq!(session.totals(), [1201, 600, 0]);
+    // UNIFIED3: 위계 단은 제목·항목 문장(위계 0~7) 일치만 받는다. 짝수 번호(위계 0)는 위계, 홀수(일반 본문 8)는 본문.
+    assert_eq!(session.totals(), [1201, 300, 300]);
     assert_eq!(snapshots[0].answer.rows.len(), 20);
     let mut seen = HashSet::new();
     let mut cursor = Cursor::default();
@@ -432,8 +433,10 @@ fn real_index_over_service_and_candidate_limits_has_exact_ownership_and_page_uni
                 row.match_kinds,
                 [if id <= 1201 {
                     ResultKind::Names
-                } else {
+                } else if id % 2 == 0 {
                     ResultKind::Hierarchy
+                } else {
+                    ResultKind::Body
                 }]
             );
         }
