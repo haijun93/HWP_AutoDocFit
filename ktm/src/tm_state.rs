@@ -288,6 +288,8 @@ pub enum Event {
     ToggleFavorite,
     SelectHistory(Option<usize>),
     ApplyHistory(usize),
+    /// SEARCHQ3: 0건일 때 보인 '이것을 찾으셨나요?' 제안을 골라 그 검색어로 다시 찾는다.
+    ApplySuggestion(String),
     ToggleSidebar,
     SetSearchMode(SearchMode),
     SetSort(SortMode),
@@ -1144,6 +1146,15 @@ pub fn step(current: &State, event: Event) -> (State, Vec<Effect>) {
         }
         Event::SelectHistory(idx) => {
             state.selected_history = idx;
+        }
+        Event::ApplySuggestion(text) => {
+            if !text.trim().is_empty() {
+                state.query = text;
+                state.selected_history = None;
+                let q = state.query.clone();
+                crate::settings::push_recent_query(&mut state.recent_queries, &q);
+                search(&mut state, &mut effects, true);
+            }
         }
         Event::ApplyHistory(idx) => {
             let entries = state.history_entries();

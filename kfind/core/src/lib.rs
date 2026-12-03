@@ -9,6 +9,7 @@
 //!
 //! 규칙·형식 설명: `docs/KC1_KFIND_CORE_2026-11-12.md`.
 mod docmap;
+pub mod expand;
 mod fold;
 mod fold_table;
 mod index;

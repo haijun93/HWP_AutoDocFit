@@ -8,13 +8,19 @@
 //! 지표(질의마다): top1 = 첫 결과가 정답, top5 = 상위 5건 안에 정답, 재현율 = 결과에 든 정답 수 / 정답 수.
 //! 출력: 표준 출력에 유형·엔진별 표(마크다운), `--out` 파일에 질의별 줄(TSV).
 //!
-//! cargo run --release --example searchq1_eval -- <말뭉치 폴더> <색인 임시 폴더> [--out 결과.tsv]
+//! SEARCHQ3: `--expand`는 퀵몽땅검색과 같은 순서로 질의를 넓힌다(내장 약어는 늘 OR, 결과가 `FEW_RESULTS`건 미만이면
+//! 한자·영문 혼용 갈래의 새 결과를 뒤에 붙임). `--suggest`는 결과가 0건인 질의마다 파일명 색인으로 오타 제안을 계산하고
+//! (`kfind_names::suggest`, 30ms 상한), 제안을 골랐을 때 같은 엔진에서 정답이 나오는지(제안 적중률)를 따로 적는다.
+//!
+//! cargo run --release --example searchq1_eval -- <말뭉치 폴더> <색인 임시 폴더> [--out 결과.tsv] [--expand] [--suggest]
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 
+use kfind_core::expand::{FEW_RESULTS, Synonyms, append_new, body_plan, names_plan};
 use kfind_core::{Index, Order, SearchOptions, Sentence, Writer, WriterOptions};
 use kfind_names::query::{Options, search};
+use kfind_names::suggest::{SuggestOptions, suggest};
 use kfind_names::{Builder, parse};
 
 fn read_rows(path: &PathBuf) -> Vec<Vec<String>> {
@@ -47,6 +53,9 @@ fn main() {
     let corpus = PathBuf::from(args.first().expect("말뭉치 폴더"));
     let index_dir = PathBuf::from(args.get(1).expect("색인 임시 폴더"));
     let out = args.iter().position(|a| a == "--out").map(|i| PathBuf::from(&args[i + 1]));
+    let expand = args.iter().any(|a| a == "--expand");
+    let suggest_on = args.iter().any(|a| a == "--suggest");
+    let syn = expand.then(Synonyms::builtin);
 
     // ── 파일명 색인 ──
     let docs = read_rows(&corpus.join("docs.tsv"));
@@ -94,7 +103,54 @@ fn main() {
     let index = Index::open(&index_dir).unwrap();
 
     let mut table: BTreeMap<(String, String), Score> = BTreeMap::new();
-    let mut lines = vec!["qid\ttype\tengine\tquery\tgold\tfirst_rank\ttop1\ttop5\trecall\ttotal\tms".to_string()];
+    let mut lines = vec!["qid\ttype\tengine\tquery\tgold\tfirst_rank\ttop1\ttop5\trecall\ttotal\tms\tsuggest\tsuggest_top1\tsuggest_top5\tsuggest_ms".to_string()];
+    // 파일명·본문 한 번 찾기(넓히기 포함). 결과 (문서 번호 순위, 전체 수).
+    let ask_names = |t: &str| -> (Vec<u64>, usize) {
+        let opts = Options { limit: 1000, ..Options::default() };
+        match search(&v, &parse(t), &opts) {
+            Ok(res) => (res.top.iter().filter_map(|&i| by_path.get(&v.full_path(i)).copied()).collect(), res.total),
+            Err(_) => (Vec::new(), 0),
+        }
+    };
+    let ask_body = |t: &str, o: Order| -> (Vec<u64>, usize) {
+        let opts = SearchOptions { top: 0, refs_per_doc: 0, ..SearchOptions::default() };
+        match index.search_groups_by(t, &opts, o) {
+            Ok(res) => (res.hits.iter().map(|h| h.doc_id).collect(), res.total_docs),
+            Err(_) => (Vec::new(), 0),
+        }
+    };
+    let run = |text: &str, order: Option<Order>| -> (Vec<u64>, usize) {
+        match order {
+            None if expand => {
+                let plan = names_plan(text, syn, true);
+                let (mut ids, mut total) = ask_names(&plan.text);
+                if ids.len() < FEW_RESULTS {
+                    if let Some(t) = &plan.variant_text {
+                        total += append_new(&mut ids, ask_names(t).0, |&d| d, 0);
+                    }
+                }
+                (ids, total)
+            }
+            None => ask_names(text),
+            Some(o) => {
+                let (mut ids, mut total) = ask_body(text, o);
+                if expand {
+                    let plan = body_plan(text, syn, true);
+                    for t in &plan.extra {
+                        total += append_new(&mut ids, ask_body(t, o).0, |&d| d, 0);
+                    }
+                    if ids.len() < FEW_RESULTS {
+                        for t in &plan.variant_texts {
+                            total += append_new(&mut ids, ask_body(t, o).0, |&d| d, 0);
+                        }
+                    }
+                }
+                (ids, total)
+            }
+        }
+    };
+    // (엔진, 유형) → [0건 질의, 제안 있음, 첫 제안 top1, 첫 제안 top5, 1~3 중 top5, ms 합, ms 최대]
+    let mut sug: BTreeMap<(String, String), [f64; 7]> = BTreeMap::new();
     let queries = read_rows(&corpus.join("queries.tsv"));
     let mut order_types: Vec<String> = Vec::new();
     for r in &queries {
@@ -110,28 +166,34 @@ fn main() {
         };
         for (label, order) in runs {
             let t = Instant::now();
-            let (ranked, total): (Vec<u64>, usize) = match order {
-                None => {
-                    let q = parse(text);
-                    let opts = Options { limit: 1000, ..Options::default() };
-                    match search(&v, &q, &opts) {
-                        Ok(res) => {
-                            let ids = res.top.iter().filter_map(|&i| by_path.get(&v.full_path(i)).copied()).collect();
-                            (ids, res.total)
-                        }
-                        Err(_) => (Vec::new(), 0),
-                    }
-                }
-                Some(o) => {
-                    let opts = SearchOptions { top: 0, refs_per_doc: 0, ..SearchOptions::default() };
-                    match index.search_groups_by(text, &opts, o) {
-                        Ok(res) => (res.hits.iter().map(|h| h.doc_id).collect(), res.total_docs),
-                        Err(_) => (Vec::new(), 0),
-                    }
-                }
-            };
+            let (ranked, total) = run(text, order);
             let ms = t.elapsed().as_secs_f64() * 1000.0;
             let (t1, t5, rec, first) = score(&ranked, &gold);
+            let mut sug_col = "-\t-\t-\t-".to_string();
+            if suggest_on && ranked.is_empty() {
+                let st = Instant::now();
+                let s = suggest(&v, text, &[], &SuggestOptions::default());
+                let sms = st.elapsed().as_secs_f64() * 1000.0;
+                let hits: Vec<(bool, bool)> = s.items.iter().map(|x| {
+                    let (r, _) = run(&x.text, order);
+                    let (a, b, _, _) = score(&r, &gold);
+                    (a, b)
+                }).collect();
+                let e = sug.entry((label.to_string(), ty.clone())).or_default();
+                e[0] += 1.0;
+                e[1] += (!hits.is_empty()) as u8 as f64;
+                e[2] += hits.first().is_some_and(|h| h.0) as u8 as f64;
+                e[3] += hits.first().is_some_and(|h| h.1) as u8 as f64;
+                e[4] += hits.iter().any(|h| h.1) as u8 as f64;
+                e[5] += sms;
+                e[6] = e[6].max(sms);
+                sug_col = format!(
+                    "{}\t{}\t{}\t{sms:.2}",
+                    s.items.first().map_or("-", |x| x.text.as_str()),
+                    hits.first().is_some_and(|h| h.0) as u8,
+                    hits.first().is_some_and(|h| h.1) as u8
+                );
+            }
             let s = table.entry((ty.clone(), label.to_string())).or_default();
             s.n += 1;
             s.top1 += t1 as usize;
@@ -140,7 +202,7 @@ fn main() {
             s.zero += ranked.is_empty() as usize;
             s.ms += ms;
             lines.push(format!(
-                "{qid}\t{ty}\t{label}\t{text}\t{}\t{}\t{}\t{}\t{rec:.3}\t{total}\t{ms:.3}",
+                "{qid}\t{ty}\t{label}\t{text}\t{}\t{}\t{}\t{}\t{rec:.3}\t{total}\t{ms:.3}\t{sug_col}",
                 gold.len(),
                 first.map_or("-".to_string(), |f| (f + 1).to_string()),
                 t1 as u8,
@@ -190,5 +252,16 @@ fn main() {
             s.zero,
             s.ms / n
         );
+    }
+    if suggest_on {
+        println!();
+        println!("| 엔진 | 유형 | 0건 질의 | 제안 있음 | 첫 제안 top1 | 첫 제안 top5 | 1~3 중 top5 | 제안 평균 ms | 최대 ms |");
+        println!("|---|---|---:|---:|---:|---:|---:|---:|---:|");
+        for ((e, t), s) in &sug {
+            println!(
+                "| {e} | {t} | {} | {} | {} | {} | {} | {:.2} | {:.2} |",
+                s[0], s[1], s[2], s[3], s[4], s[5] / s[0].max(1.0), s[6]
+            );
+        }
     }
 }

@@ -40,6 +40,8 @@ windows-sys = { version = "0.59", features = [
 
 [dev-dependencies]
 tempfile = "3"
+# SEARCHQ3 공용 사례표(tests/fixtures/query_expand_cases.json) 읽기.
+serde_json = "1"
 
 [profile.release]
 opt-level = 3

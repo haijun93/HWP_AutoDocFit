@@ -1134,7 +1134,7 @@ fn path_ranges(v: &View, w: &[u8], threads_ok: bool) -> Ranges {
 }
 
 /// 구간들을 비슷한 바이트 크기의 조각(항목 경계)으로 나눈다.
-fn chunk_ranges(
+pub(crate) fn chunk_ranges(
     v: &View,
     regions: &[(u32, u32)],
     parts: usize,

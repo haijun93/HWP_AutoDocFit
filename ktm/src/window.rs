@@ -103,6 +103,8 @@ enum Reply {
     Overview(u64, Vec<(String, u32)>),
     /// 파일명 0건일 때 확인한 검색 범위.
     Coverage(u64, ktm::notice::NameCoverage),
+    /// SEARCHQ3: 파일명 0건일 때 서비스가 계산한 오타 제안(고친 검색어).
+    Suggest(u64, Vec<String>),
 }
 
 struct Ui {
@@ -160,6 +162,10 @@ struct Ui {
     /// 이번 검색의 소요 시간. `timing`은 첫 그림 뒤 비우므로 요약 줄은 이 값을 쓴다.
     elapsed_secs: Option<f64>,
     coverage: Option<ktm::notice::NameCoverage>,
+    /// SEARCHQ3: '이것을 찾으셨나요?' 제안과 그린 자리(누르기 확인용).
+    suggestions: Vec<String>,
+    /// SEARCHQ3: 사용자 약어 목록(설정 폴더의 abbreviations.tsv).
+    user_abbreviations: ktm::abbrev::UserList,
     /// 받은 결과가 설정(제외 폴더·하위 폴더)에서 모두 빠졌다.
     hidden_by_settings: bool,
     hotkey: String,
@@ -187,6 +193,8 @@ struct Ui {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// SEARCHQ3: 마지막으로 그린 '이것을 찾으셨나요?' 제안 자리와 글(누르기 확인용).
+    static SUGGESTION_RECTS: RefCell<Vec<(RECT, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -462,7 +470,7 @@ fn event(h: HWND, e: Event) {
     // UNIFIED3: 통합 검색의 결과 도착은 결과 영역만 다시 그린다(머리글·검색칸·옵션 줄은 그대로).
     let results_only = matches!(e, Event::SearchPartFinished { .. });
     let need_body_snippets = matches!(&e, Event::SetExcludeFilename(true));
-    let record_recent_search = matches!(&e, Event::Submit | Event::ApplyHistory(_));
+    let record_recent_search = matches!(&e, Event::Submit | Event::ApplyHistory(_) | Event::ApplySuggestion(_));
     let (effects, query_changed, within_changed, history_changed) = edit(|u| {
         let previous_generation = u.state.generation;
         let prev_query = u.state.query.clone();
@@ -476,6 +484,8 @@ fn event(h: HWND, e: Event) {
             u.cancel.store(true, Ordering::Relaxed);
             u.elapsed_secs = None;
             u.coverage = None;
+            u.suggestions.clear();
+            SUGGESTION_RECTS.with(|r| r.borrow_mut().clear());
             u.hidden_by_settings = false;
             u.status_text.clear();
             result_actions::clear(u);
@@ -977,6 +987,13 @@ fn key(h: HWND, key: usize) -> bool {
                 let n = (key as u16 - 0x31) as usize;
                 let top = with(|u| u.top);
                 let total = with(|u| u.rows.len());
+                // SEARCHQ3: 결과가 없고 제안이 보이면 Alt+1~3이 그 제안을 고른다.
+                let shown = SUGGESTION_RECTS.with(|r| r.borrow().get(n).map(|(_, s)| s.clone()));
+                if let (0, Some(s)) = (total, shown) {
+                    event(h, Event::ApplySuggestion(s));
+                    InvalidateRect(h, null(), 0);
+                    return true;
+                }
                 if top + n < total {
                     edit(|u| u.marks.reset());
                     event(h, Event::Select(top + n));
@@ -1805,7 +1822,22 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
             // 요약 줄 칸은 클릭 판정과 같은 layout::summary_rects 로 나눈다.
             let cells = ktm::layout::summary_rects(side_w, pad, r.right, sy, sy + sh, scale(h, 100));
             text(view, cells.view, p.text_sub, DT_CENTER);
-            text(&ktm::notice::summary(facts, u.elapsed_secs), cells.text, p.text_sub, DT_END_ELLIPSIS);
+            let mut summary = ktm::notice::summary(facts, u.elapsed_secs);
+            // SEARCHQ3: 약어·비슷한 표기로 함께 찾았으면 결과 위 요약 줄에 쉬운 말로 알린다(자리가 모자라면 줄임).
+            if !display_ids.is_empty() {
+                let shown: Vec<&str> = display_ids.iter().take(200).flat_map(|&i| [u.rows[i].name.as_str(), u.rows[i].snippet.as_str()]).collect();
+                if let Some(note) = ktm::abbrev::note(&u.state.query, ktm::abbrev::active().as_deref(), &shown) {
+                    let avail = (cells.text.right - cells.text.left).max(0);
+                    let candidates = [format!("{summary}  ·  {note}"), format!("{summary}  ·  비슷한 말도 함께 찾았어요"), summary.clone()];
+                    summary = ktm::layout::pick_fitting_label(&candidates, avail, |t| {
+                        let w = wide(t);
+                        let mut sz: SIZE = std::mem::zeroed();
+                        GetTextExtentPoint32W(mem, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
+                        sz.cx
+                    });
+                }
+            }
+            text(&summary, cells.text, p.text_sub, DT_END_ELLIPSIS);
             let fit_label = |full: String, short: String, avail: i32| -> String {
                 ktm::layout::pick_fitting_label(&[full, short], avail, |t| {
                     let w = wide(t);
@@ -2019,6 +2051,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
 
             // ⑥ 목록이 비면 이유를 목록 자리에 크게 보인다: 결과 없음 / 검색 못함·색인 준비 중 /
             // 일부만 검색 / 조건 때문에 숨김. 상태줄 한 줄로만 보이면 놓친다.
+            SUGGESTION_RECTS.with(|r| r.borrow_mut().clear());
             if !u.state.query.trim().is_empty() {
                 if let Some(note) = ktm::notice::notice(facts) {
                     let ey = bands.list_top + scale(h, 12);
@@ -2029,6 +2062,38 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                     let ws = wide(&note.detail);
                     let mut rc = RECT { left: lpad, top: ey + scale(h, 30), right: r.right - pad, bottom: ey + scale(h, 130) };
                     DrawTextW(mem, ws.as_ptr(), (ws.len() - 1) as i32, &mut rc, DT_WORDBREAK | DT_NOPREFIX);
+                    // SEARCHQ3: 결과가 정말 없을 때만 '이것을 찾으셨나요?' 제안(누르거나 Alt+1~3).
+                    let mut spots: Vec<(RECT, String)> = Vec::new();
+                    if note.title == "검색 결과가 없습니다" && !u.suggestions.is_empty() {
+                        let mut calc = RECT { left: lpad, top: ey + scale(h, 30), right: r.right - pad, bottom: ey + scale(h, 130) };
+                        DrawTextW(mem, ws.as_ptr(), (ws.len() - 1) as i32, &mut calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+                        let sy = calc.bottom.max(ey + scale(h, 50)) + scale(h, 12);
+                        let lh = scale(h, 26);
+                        let measure = |t: &str| {
+                            let w = wide(t);
+                            let mut sz: SIZE = std::mem::zeroed();
+                            GetTextExtentPoint32W(mem, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
+                            sz.cx
+                        };
+                        let title = ktm::notice::suggestion_title();
+                        SelectObject(mem, u.font_bold);
+                        let tw = measure(title);
+                        text(title, RECT { left: lpad, top: sy, right: lpad + tw + 1, bottom: sy + lh }, p.text, 0);
+                        SelectObject(mem, u.font);
+                        let mut x = lpad + tw + scale(h, 14);
+                        for (i, s) in u.suggestions.iter().take(3).enumerate() {
+                            let label = format!("{s}  (Alt+{})", i + 1);
+                            let w = measure(&label).min((r.right - pad - x).max(0));
+                            if w <= 0 {
+                                break;
+                            }
+                            let spot = RECT { left: x, top: sy, right: x + w, bottom: sy + lh };
+                            text(&label, spot, p.accent, DT_END_ELLIPSIS);
+                            spots.push((spot, s.clone()));
+                            x += w + scale(h, 18);
+                        }
+                    }
+                    SUGGESTION_RECTS.with(|r| *r.borrow_mut() = spots);
                 }
             }
 
@@ -2834,6 +2899,8 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         "최대 파일 크기 MB",
                         "클라우드/네트워크 본문 스킵",
                         "시스템 폴더 허용",
+                        "약어 함께 찾기(기재부 → 기획재정부)",
+                        "내 약어 추가",
                     ],
                     _ => &["설정과 인덱스 상태", "오류 로그 폴더 열기", "파일명 색인 지금 다시 만들기(시작·초기화)"],
                 };
@@ -2916,6 +2983,18 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         } else {
                             "끔".to_string()
                         },
+                        if s.abbreviations {
+                            "켬".to_string()
+                        } else {
+                            "끔".to_string()
+                        },
+                        with(|u| match &u.user_abbreviations.problem {
+                            Some(p) if !u.user_abbreviations.writable => p.clone(),
+                            _ => format!(
+                                "{}개 · 검색창에 '약어=본딧말' 적고 클릭",
+                                u.user_abbreviations.entries.len()
+                            ),
+                        }),
                     ],
                     _ => vec![
                         format!(
@@ -2952,6 +3031,30 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         p.accent,
                         DT_END_ELLIPSIS,
                     );
+                }
+                if active == 2 {
+                    // SEARCHQ3: 사용자 약어 목록(끝의 [삭제]를 누르면 지움).
+                    let list_top = mr.content.top + line * 8;
+                    let list_line = scale(h, 26).max(1);
+                    let entries = with(|u| u.user_abbreviations.entries.clone());
+                    for (i, e) in entries.iter().enumerate() {
+                        let y = list_top + i as i32 * list_line;
+                        if y + list_line > mr.content.bottom {
+                            break;
+                        }
+                        text(
+                            &format!("{} → {}", e.short, e.long),
+                            RECT { left: mr.content.left, top: y, right: mr.content.right * 2 / 3, bottom: y + list_line },
+                            p.text_sub,
+                            DT_END_ELLIPSIS,
+                        );
+                        text(
+                            "[삭제]",
+                            RECT { left: mr.content.right * 2 / 3, top: y, right: mr.content.right, bottom: y + list_line },
+                            p.accent,
+                            DT_RIGHT,
+                        );
+                    }
                 }
                 if active == 1 {
                     let list_top = mr.content.top + line * 4;
@@ -3370,6 +3473,43 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                     return 0;
                                 }
                             }
+                            if current_tab == 2 && idx >= 6 {
+                                // SEARCHQ3: 약어 켬/끔, 내 약어 더하기(검색창 글 '약어=본딧말'), 목록의 [삭제].
+                                let path = with(|u| ktm::abbrev::user_path(&u.settings_path));
+                                let list_top = top + scale(h, 38) * 8;
+                                let list_line = scale(h, 26).max(1);
+                                let message = if idx == 6 {
+                                    edit(|u| u.settings.abbreviations = !u.settings.abbreviations);
+                                    let (s, sp) = with(|u| (u.settings.clone(), u.settings_path.clone()));
+                                    let _ = s.save(&sp);
+                                    None
+                                } else if idx == 7 && y < list_top {
+                                    let typed = with(|u| u.state.query.clone());
+                                    let mut list = with(|u| u.user_abbreviations.clone());
+                                    let r = ktm::abbrev::add(&path, &mut list, &typed);
+                                    edit(|u| u.user_abbreviations = list);
+                                    Some(r.unwrap_or_else(|e| e))
+                                } else if y >= list_top && x >= rc_w.right * 2 / 3 {
+                                    let row = ((y - list_top) / list_line) as usize;
+                                    let mut list = with(|u| u.user_abbreviations.clone());
+                                    if row < list.entries.len() {
+                                        let r = ktm::abbrev::remove(&path, &mut list, row);
+                                        edit(|u| u.user_abbreviations = list);
+                                        Some(r.unwrap_or_else(|e| e))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                let active = with(|u| ktm::abbrev::synonyms(u.settings.abbreviations, &u.user_abbreviations));
+                                ktm::abbrev::set_active(active);
+                                if let Some(m) = message {
+                                    edit(|u| u.status_text = m);
+                                }
+                                InvalidateRect(h, null(), 0);
+                                return 0;
+                            }
                             if current_tab == 3 && idx == 2 {
                                 // 파일명 색인 수동 시작·초기화: 서비스에 names_build 요청(바로 돌아오는 가벼운 호출).
                                 let message = match ktm::backend::pipe_names_build(ktm::backend::PIPE_NAME) {
@@ -3567,6 +3707,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                         _ => {}
                     }
                     layout(h);
+                    InvalidateRect(h, null(), 0);
+                    return 0;
+                }
+                // SEARCHQ3: '이것을 찾으셨나요?' 제안을 누르면 그 검색어로 다시 찾는다.
+                let picked = SUGGESTION_RECTS.with(|r| {
+                    r.borrow()
+                        .iter()
+                        .find(|(rc, _)| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom)
+                        .map(|(_, s)| s.clone())
+                });
+                if let Some(s) = picked {
+                    event(h, Event::ApplySuggestion(s));
                     InvalidateRect(h, null(), 0);
                     return 0;
                 }
@@ -3979,6 +4131,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             });
                             continue;
                         }
+                        Reply::Suggest(g, list) => {
+                            edit(|u| {
+                                if g == u.state.generation {
+                                    u.suggestions = list;
+                                }
+                            });
+                            InvalidateRect(h, null(), 0);
+                            continue;
+                        }
                         Reply::Snippets(g, rows) => {
                             edit(|u| {
                                 if g == u.state.generation {
@@ -4206,6 +4367,9 @@ pub fn run() -> Result<(), String> {
             Some(p) => PathBuf::from(p),
             None => ktm::paths::default_index()?,
         };
+        // SEARCHQ3: 약어 사전(내장 + 사용자 파일). 읽지 못하면 내장만 쓰고 파일은 건드리지 않는다.
+        let user_abbreviations = ktm::abbrev::load(&ktm::abbrev::user_path(&data.join("settings.json")));
+        ktm::abbrev::set_active(ktm::abbrev::synonyms(settings.abbreviations, &user_abbreviations));
         let started = Instant::now();
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let (tx, rx) = mpsc::channel();
@@ -4364,6 +4528,8 @@ pub fn run() -> Result<(), String> {
                 ready_at: None,
                 elapsed_secs: None,
                 coverage: None,
+                suggestions: Vec::new(),
+                user_abbreviations,
                 hidden_by_settings: false,
                 hotkey: String::new(),
                 hotkey_error: String::new(),
@@ -4411,8 +4577,13 @@ pub fn run() -> Result<(), String> {
         let related_queries = settings.related_queries;
 
         std::thread::spawn(move || {
-            let open =
-                |root: &PathBuf| Backend::open(root).map(|b| b.with_paragraphs(para_path.clone()).with_related_queries(related_queries));
+            let open = |root: &PathBuf| {
+                Backend::open(root).map(|b| {
+                    let mut b = b.with_paragraphs(para_path.clone()).with_related_queries(related_queries);
+                    b.set_expansion(ktm::abbrev::active());
+                    b
+                })
+            };
             let mut backend: Option<Backend> = None;
             if !pipe_mode {
                 let t = Instant::now();
@@ -4469,6 +4640,7 @@ pub fn run() -> Result<(), String> {
                     )) => {
                         let picked = Instant::now();
                         // 파일명이 0건이면 색인 상태를 읽어(변경 없음) '없음'과 '못 찾아봄'을 구분한다.
+                        let cancelled = cancel.clone();
                         let report_coverage = |found: usize| {
                             if found == 0 {
                                 let status = ktm::backend::pipe_names_status(&pipe_name);
@@ -4476,8 +4648,20 @@ pub fn run() -> Result<(), String> {
                                     status.as_ref().map_err(String::as_str),
                                 );
                                 let _ = tx.send(Reply::Coverage(g, coverage));
+                                // SEARCHQ3: 파일명 0건일 때만 오타 제안을 묻는다(서비스 30ms 상한). 옛 서비스·오류는 제안 없음.
+                                if !cancelled.load(Ordering::Relaxed) {
+                                    if let Ok(list) = ktm::backend::pipe_names_suggest(&pipe_name, &q, 3) {
+                                        if !list.is_empty() {
+                                            let _ = tx.send(Reply::Suggest(g, list));
+                                            PostMessageW(handle as HWND, READY, 0, 0);
+                                        }
+                                    }
+                                }
                             }
                         };
+                        if let Some(b) = backend.as_mut() {
+                            b.set_expansion(ktm::abbrev::active());
+                        }
                         if tab == Tab::All {
                             // Only the opt-in adapter queues All as one job. The legacy
                             // path continues to queue the original three independent jobs.
@@ -4497,8 +4681,9 @@ pub fn run() -> Result<(), String> {
                                     return Ok(answer);
                                 }
                                 if source == Source::Names {
-                                    let rows = ktm::backend::unified::fetch_names(&pipe_name, &q, date_range,
-                                        folder.as_deref(), ext.as_deref(), sort, top, ext.is_none())?;
+                                    let rows = ktm::backend::unified::fetch_names_expanded(&pipe_name, &q, date_range,
+                                        folder.as_deref(), ext.as_deref(), sort, top, ext.is_none(),
+                                        ktm::abbrev::active().as_deref())?;
                                     report_coverage(rows.len());
                                     return Ok(Answer { rows,
                                         terms: ktm::backend::unified::query_terms(&q),
@@ -4545,11 +4730,12 @@ pub fn run() -> Result<(), String> {
                                     report_coverage(answer.rows.len());
                                     return Ok(answer);
                                 }
-                                let rows = ktm::backend::pipe_names_limit(
+                                let rows = ktm::backend::pipe_names_limit_expanded(
                                     &pipe_name,
                                     &q,
                                     sort,
                                     max_results,
+                                    ktm::abbrev::active().as_deref(),
                                 )?;
                                 report_coverage(rows.len());
                                 let terms = if kfind_core::name_syntax::uses_name_syntax(&q) {
@@ -4635,11 +4821,12 @@ pub fn run() -> Result<(), String> {
                                 return Ok(Vec::new());
                             }
                             if tab == Tab::Names {
-                                return ktm::backend::pipe_names_limit(
+                                return ktm::backend::pipe_names_limit_expanded(
                                     &pipe_name,
                                     &q,
                                     sort,
                                     max_results.min(ktm::export::EXPORT_LIMIT),
+                                    ktm::abbrev::active().as_deref(),
                                 );
                             }
                             if pipe_mode {
