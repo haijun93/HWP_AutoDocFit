@@ -3,6 +3,10 @@
 폐쇄망 모드 설정은 2.0.4에서 없앴다(사용자 지시). 앱은 업데이트 확인만 외부에 접속하고,
 변환 엔진(kordoc)은 언제나 모델 내려받기·npm 접속 없이 앱에 포함된 것만 쓴다(kordoc_bridge).
 시험·관리용 환경 변수 DOCFIT_OFFLINE=1이면 업데이트도 내부 GitLab에만 접속한다.
+
+GITLABOFF1(2026-12-03 사용자 지시): GitLab 업데이트·다운로드 경로는 별도 지시가 있을 때까지 꺼 둔다.
+다시 켜려면 아래 GITLAB_ENABLED 를 True 로 바꾸거나 환경 변수 DOCFIT_GITLAB_ENABLED=1 을 준다.
+꺼져 있으면 온라인에서는 GitHub 만 조회하고, 폐쇄망(DOCFIT_OFFLINE=1)에서는 업데이트를 확인하지 않는다.
 """
 from __future__ import annotations
 
@@ -14,6 +18,18 @@ from pathlib import Path
 def settings_folder() -> Path:
     appdata = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA")
     return Path(appdata) / "HwpAutoDocFit" if appdata else Path.home() / ".hwp_auto_docfit"
+
+
+# GitLab 업데이트·다운로드 경로 스위치(한 곳). 코드·분할 배포 도구는 지우지 않고 여기서만 끈다.
+GITLAB_ENABLED = False
+
+
+def gitlab_enabled(environ=None) -> bool:
+    """GitLab 경로를 쓸지. DOCFIT_GITLAB_ENABLED=1이면 켜고 0이면 끄며, 그 밖에는 GITLAB_ENABLED를 따른다."""
+    value = (os.environ if environ is None else environ).get("DOCFIT_GITLAB_ENABLED", "").strip()
+    if value in ("0", "1"):
+        return value == "1"
+    return GITLAB_ENABLED
 
 
 def offline_mode() -> bool:

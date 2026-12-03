@@ -1,6 +1,8 @@
 """사용자에게 보이는 다운로드·저장소 링크가 GitHub를 가리키는지 확인한다(LINKSW1, 2026-12-03).
 
 내부 GitLab(gitlab.aigov.go.kr)은 기관 PC의 업데이트 확인·내려받기 대체 경로로만 남긴다.
+GITLABOFF1(2026-12-03): 그 경로는 docfit_core.network_policy.GITLAB_ENABLED(기본 꺼짐)로 꺼 두되
+코드는 지우지 않으므로 허용 목록은 그대로 둔다.
 그 경로(RAW·INTERNAL_HOST·업데이트 API·허용 호스트·분할 배포 스크립트)는 아래 허용 목록에 명시하고,
 그 밖의 소스(문서·시험·릴리스 노트 제외)에 남은 gitlab.aigov.go.kr 주소는 실패로 본다.
 """

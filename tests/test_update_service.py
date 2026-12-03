@@ -67,6 +67,8 @@ class UpdateServiceTest(unittest.TestCase):
         executable.parent.mkdir(exist_ok=True)
         if installed:
             (executable.parent / 'unins000.exe').touch()
+        # 기존 시험은 GitLab 경로를 켠 상태(GITLABOFF1 이전 동작)를 회귀 시험으로 지킨다.
+        kwargs.setdefault('gitlab', lambda: True)
         return UpdateService('1.80.5', folder=self.folder, executable=executable,
                              frozen=True, offline=lambda: False, http_get=network or Network(), **kwargs)
 
@@ -208,6 +210,84 @@ class UpdateServiceTest(unittest.TestCase):
         install.assert_called_once()
         self.assertTrue(network.calls)
         self.assertTrue(all(urlparse(url).hostname == 'gitlab.aigov.go.kr' for url, _ in network.calls), network.calls)
+
+    def test_gitlab_switch_default_off(self):
+        # GITLABOFF1(2026-12-03): 별도 지시 전까지 GitLab 경로는 꺼져 있다(환경 변수로만 다시 켠다).
+        from docfit_core import network_policy
+        self.assertFalse(network_policy.GITLAB_ENABLED)
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('DOCFIT_GITLAB_ENABLED', None)
+            self.assertFalse(network_policy.gitlab_enabled())
+        self.assertTrue(network_policy.gitlab_enabled({'DOCFIT_GITLAB_ENABLED': '1'}))
+        self.assertFalse(network_policy.gitlab_enabled({'DOCFIT_GITLAB_ENABLED': '0'}))
+        self.assertFalse(network_policy.gitlab_enabled({'DOCFIT_GITLAB_ENABLED': 'yes'}))
+
+    def _default_switch_service(self, network, **kwargs):
+        executable = self.folder / 'app' / 'HWP_AutoDocFit.exe'
+        executable.parent.mkdir(exist_ok=True)
+        return UpdateService('1.80.5', folder=self.folder, executable=executable,
+                             frozen=True, http_get=network, **kwargs)
+
+    def test_gitlab_off_offline_makes_no_network_call_and_shows_notice(self):
+        network, install = Network(gitlab='1.80.6', github='1.80.7'), Mock()
+        with patch.dict(os.environ, {'DOCFIT_OFFLINE': '1'}):
+            os.environ.pop('DOCFIT_GITLAB_ENABLED', None)
+            service = self._default_switch_service(network, portable_install=install)
+            self.assertFalse(service.check())
+            state = service.state()
+            self.assertEqual('offline', state['step'])
+            self.assertEqual('폐쇄망 모드에서는 자동 업데이트를 쓰지 않아요. 설치 파일을 직접 받아 설치해 주세요.', state['message'])
+            self.assertNotIn('실패', state['message'])
+            self.assertFalse(service.start_update())
+            self.assertEqual('offline', service.state()['step'])
+            with self.assertRaises(RuntimeError):
+                with service._response(RAW + 'latest.json', 8):
+                    pass
+        install.assert_not_called()
+        self.assertEqual([], network.calls)
+
+    def test_gitlab_off_online_calls_github_only(self):
+        network, install = Network(gitlab='1.80.9', github='1.80.7'), Mock()
+        with patch.dict(os.environ, {}, clear=False):
+            for key in ('DOCFIT_OFFLINE', 'DOCFIT_GITLAB_ENABLED'):
+                os.environ.pop(key, None)
+            service = self._default_switch_service(network, portable_install=install)
+            self.assertTrue(service.check())
+            self.assertEqual(('GitHub', '1.80.7'), (service.state()['source'], service.state()['latest']))
+            self.assertTrue(service.start_update())
+            with self.assertRaises(RuntimeError):
+                with service._response(RAW + 'latest.json', 8):
+                    pass
+        install.assert_called_once()
+        hosts = {urlparse(url).hostname for url, _ in network.calls}
+        self.assertTrue(network.calls)
+        self.assertNotIn('gitlab.aigov.go.kr', hosts)
+        self.assertLessEqual(hosts, {'api.github.com', 'github.com'})
+
+    def test_gitlab_switch_on_restores_previous_sources(self):
+        for offline, expected in ((False, ('GitLab', 'GitHub')), (True, ('GitLab',))):
+            with self.subTest(offline=offline):
+                network = Network(gitlab='1.80.6', github='1.80.6')
+                env = {'DOCFIT_GITLAB_ENABLED': '1', 'DOCFIT_OFFLINE': '1' if offline else '0'}
+                with patch.dict(os.environ, env):
+                    service = self._default_switch_service(network)
+                    self.assertTrue(service.check())
+                self.assertEqual('GitLab', service.state()['source'])
+                used = []
+                for url, _ in network.calls:
+                    name = 'GitLab' if urlparse(url).hostname == 'gitlab.aigov.go.kr' else 'GitHub'
+                    if name not in used:
+                        used.append(name)
+                self.assertEqual(expected, tuple(used))
+
+    def test_validate_url_drops_gitlab_host_when_switch_off(self):
+        url = RAW + 'latest.json'
+        with patch.dict(os.environ, {'DOCFIT_GITLAB_ENABLED': '0'}):
+            with self.assertRaises(ValueError):
+                validate_url(url)
+            self.assertEqual(GITHUB_API, validate_url(GITHUB_API))
+        with patch.dict(os.environ, {'DOCFIT_GITLAB_ENABLED': '1'}):
+            self.assertEqual(url, validate_url(url))
 
     def test_version_notice_once_and_settings_kept(self):
         store = SettingsService(self.folder / 'settings.json')
