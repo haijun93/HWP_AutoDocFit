@@ -317,6 +317,13 @@ class UpdateServiceTest(unittest.TestCase):
         page.assert_called_once_with(DOWNLOAD_PAGE)
         self.assertFalse(network.calls)
 
+    def test_download_page_is_github_latest_release(self):
+        # LINKSW1(2026-12-03): "다운로드 페이지 열기"는 GitHub 최신 릴리스 페이지를 연다.
+        self.assertEqual('https://github.com/haijun93/hwp-auto-docfit/releases/latest', DOWNLOAD_PAGE)
+        page = Mock()
+        self.assertTrue(self.service(open_page=page).open_download_page())
+        page.assert_called_once_with('https://github.com/haijun93/hwp-auto-docfit/releases/latest')
+
     def test_cancelled_launch_and_failed_portable_callback(self):
         error = OSError('cancel')
         error.winerror = 1223

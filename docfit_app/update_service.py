@@ -24,7 +24,7 @@ from docfit_core.updater import verify_download
 
 RAW = "https://gitlab.aigov.go.kr/haijun93/hwp_autodocfit/-/raw/downloads/"
 INTERNAL_HOST = "gitlab.aigov.go.kr"
-DOWNLOAD_PAGE = "https://gitlab.aigov.go.kr/haijun93/hwp_autodocfit/-/tree/downloads"
+DOWNLOAD_PAGE = "https://github.com/haijun93/hwp-auto-docfit/releases/latest"
 GITHUB_API = "https://api.github.com/repos/haijun93/hwp-auto-docfit/releases/latest"
 BUSY = {"checking", "downloading", "installing"}
 
