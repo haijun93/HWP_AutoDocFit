@@ -66,6 +66,40 @@ pub const fn normalize_days(days: Option<u32>) -> Option<u32> {
     }
 }
 
+/// 켜진 기간 칩 번호(0=없음 … 6=1년, 7=직접 일수). 옛 '올해'처럼 칩에 없는 기간이면 None.
+pub fn active_period_chip(state: &State) -> Option<usize> {
+    match state.date_filter {
+        DateFilter::All => Some(0),
+        DateFilter::Today => Some(1),
+        DateFilter::Last7Days => Some(2),
+        DateFilter::Last30Days => Some(3),
+        DateFilter::ThisYear => None,
+        DateFilter::Custom => Some(match state.options.days {
+            Some(90) => 4,
+            Some(180) => 5,
+            Some(365) => 6,
+            _ => 7,
+        }),
+    }
+}
+
+/// 옵션 줄 '기간:' 뒤에 쓰는 짧은 이름.
+pub fn period_label(state: &State) -> String {
+    match state.date_filter {
+        DateFilter::All => "없음".into(),
+        DateFilter::Today => "오늘".into(),
+        DateFilter::Last7Days => "7일".into(),
+        DateFilter::Last30Days => "30일".into(),
+        DateFilter::ThisYear => "올해".into(),
+        DateFilter::Custom => match state.options.days {
+            Some(180) => "6개월".into(),
+            Some(365) => "1년".into(),
+            Some(d) => format!("{d}일"),
+            None => "지정".into(),
+        },
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MatchMode { #[default] AllTerms, AnyTerm, Exact }
 
@@ -261,6 +295,8 @@ pub enum Event {
     ToggleOptions,
     ToggleFileType(String),
     SetDays(Option<u32>),
+    /// 기간 칩·직접 일수(QMSUI3): 일수와 오늘(YYYYMMDD)로 기간 필터와 범위를 함께 정한다.
+    SetPeriodDays { days: Option<u32>, today: i64 },
     SetExcludeFilename(bool),
     SetWithinQuery(String),
     SetPresetName(String),
@@ -1007,6 +1043,26 @@ pub fn step(current: &State, event: Event) -> (State, Vec<Effect>) {
                 // 기간은 내부 상태로만 둔다(검색창 글자에 after:/before: 를 쓰지 않는다).
                 state.date_filter = df;
                 state.custom_date_range = None;
+                let explicit = state.query.trim().chars().count() == 1 && state.phase != Phase::Typing;
+                search(&mut state, &mut effects, explicit);
+            }
+        }
+        Event::SetPeriodDays { days, today } => {
+            let days = normalize_days(days);
+            let (filter, range) = match days {
+                None => (DateFilter::All, None),
+                Some(0) => (DateFilter::Today, None),
+                Some(7) => (DateFilter::Last7Days, None),
+                Some(30) => (DateFilter::Last30Days, None),
+                Some(180) => (DateFilter::Custom, Some((crate::backend::shift_ymd_months(today, -6), today))),
+                Some(365) => (DateFilter::Custom, Some((crate::backend::shift_ymd_months(today, -12), today))),
+                Some(d) => (DateFilter::Custom, Some((crate::backend::shift_ymd(today, -(d as i64)), today))),
+            };
+            let changed = state.date_filter != filter || state.custom_date_range != range || state.options.days != days;
+            state.options.days = days;
+            state.date_filter = filter;
+            state.custom_date_range = range;
+            if changed {
                 let explicit = state.query.trim().chars().count() == 1 && state.phase != Phase::Typing;
                 search(&mut state, &mut effects, explicit);
             }
@@ -1866,5 +1922,39 @@ mod tests {
         assert_eq!(state.recent_queries.len(), 30);
         assert_eq!(state.recent_queries[0], "검색어35");
         assert_eq!(state.recent_queries[29], "검색어6");
+    }
+
+    #[test]
+    fn period_days_choose_filter_range_and_active_chip() {
+        let today = 20261203;
+        let cases: [(Option<u32>, DateFilter, Option<(i64, i64)>, usize, &str); 8] = [
+            (None, DateFilter::All, None, 0, "없음"),
+            (Some(0), DateFilter::Today, None, 1, "오늘"),
+            (Some(7), DateFilter::Last7Days, None, 2, "7일"),
+            (Some(30), DateFilter::Last30Days, None, 3, "30일"),
+            (Some(90), DateFilter::Custom, Some((20260904, today)), 4, "90일"),
+            (Some(180), DateFilter::Custom, Some((20260603, today)), 5, "6개월"),
+            (Some(365), DateFilter::Custom, Some((20251203, today)), 6, "1년"),
+            (Some(45), DateFilter::Custom, Some((20261019, today)), 7, "45일"),
+        ];
+        for (days, filter, range, chip, label) in cases {
+            let mut s = visible();
+            s.query = "예산".into();
+            let (s, effects) = step(&s, Event::SetPeriodDays { days, today });
+            assert_eq!((s.date_filter, s.custom_date_range), (filter, range), "{days:?}");
+            assert_eq!(s.options.days, days);
+            assert_eq!(active_period_chip(&s), Some(chip), "{days:?}");
+            assert_eq!(period_label(&s), label);
+            assert_eq!(s.query, "예산", "기간은 검색창 글자를 바꾸지 않는다");
+            assert!(days.is_none() || effects.iter().any(|e| matches!(e, Effect::Search { .. })), "{days:?}");
+        }
+        // 상한을 넘는 직접 일수는 36,500일로 줄인다.
+        let (s, _) = step(&visible(), Event::SetPeriodDays { days: Some(u32::MAX), today });
+        assert_eq!(s.options.days, Some(36500));
+        // 올해(옛 칩)는 새 칩 중 어느 것도 켜지 않는다.
+        let mut s = visible();
+        s.date_filter = DateFilter::ThisYear;
+        assert_eq!(active_period_chip(&s), None);
+        assert_eq!(period_label(&s), "올해");
     }
 }

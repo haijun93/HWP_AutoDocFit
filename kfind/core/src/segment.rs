@@ -724,6 +724,19 @@ impl Segment {
         Ok(out)
     }
 
+    /// 폴더 키 구간만 훑어 (폴더, 문서 비트맵)을 꺼낸다(사전 전체를 훑지 않는다).
+    pub(crate) fn folder_postings(&self) -> Result<Vec<(String, RoaringBitmap)>> {
+        use fst::{IntoStreamer, Streamer};
+        let mut out = Vec::new();
+        let mut stream = self.dict.range().ge([FOLDER_PREFIX]).lt([FOLDER_PREFIX + 1]).into_stream();
+        while let Some((k, off)) = stream.next() {
+            if let Ok(s) = std::str::from_utf8(&k[1..]) {
+                out.push((s.to_string(), self.posting_at(off)?));
+            }
+        }
+        Ok(out)
+    }
+
     fn posting_at(&self, off: u64) -> Result<RoaringBitmap> {
         let post = self.section(POST);
         if off >= post.len() as u64 {

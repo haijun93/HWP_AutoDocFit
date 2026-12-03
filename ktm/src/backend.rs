@@ -316,6 +316,20 @@ pub fn format_korean_datetime(ymd: i64) -> Option<String> {
     Some(format!("{y:04}. {m:02}. {d:02}. 오전 12:00"))
 }
 
+/// 결과 행의 수정 시각 글자. `Row::date`는 본문·위계 색인이면 날짜(YYYYMMDD, 날짜까지만 앎),
+/// 파일명 색인이면 FILETIME(시각까지 앎)이다. 날짜만 아는 것에는 가짜 시각을 붙이지 않는다.
+pub fn modified_label(date: i64) -> Option<String> {
+    if (1_000_01_01..=9999_12_31).contains(&date) {
+        let (y, m, d) = (date / 10000, (date / 100) % 100, date % 100);
+        format_korean_datetime(date)?;
+        return Some(format!("{y:04}-{m:02}-{d:02}"));
+    }
+    if date >= 100_000_000_000_000 {
+        return format_filetime(date);
+    }
+    None
+}
+
 pub fn extension_label(name: &str) -> &'static str {
     match Path::new(name)
         .extension()
@@ -615,6 +629,11 @@ impl Backend {
     }
 
     /// SEMI3: 빈 검색어 첫 화면 주제 1~10위.
+    /// 색인 전체 문서 수와 문서가 직접 든 폴더별 문서 수(사이드바·상태줄).
+    pub fn folder_overview(&self) -> Option<kfind_core::FolderOverview> {
+        self.index.folder_overview().ok()
+    }
+
     pub fn top_topics(&self, limit: usize) -> Vec<kfind_core::TopicItem> {
         self.index.top_topics(limit)
     }
