@@ -473,7 +473,7 @@ class ExtraNameFolders:
         반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
         """
         # 확장 문법이 아니어도 `-낱말` 제외가 있으면 그 조건으로 거른다(QMINUS1).
-        extended = query is not None and (query.extended or bool(query.excludes))
+        extended = query is not None and (query.extended or bool(query.excludes) or bool(query.initials))
         if not (query.searchable if extended else words):
             return [], False
         wanted = {ext for ext in (str(e).lower().lstrip(".") for e in extensions)

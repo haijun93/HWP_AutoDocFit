@@ -75,6 +75,116 @@ pub enum NameTerm {
     Symbol(String),
     /// 이름 전체와 맞추는 `*`·`?` 무늬.
     Wild(String),
+    /// 초성 무늬(SEARCHQ1): 비교형 낱말에 한글 자음(호환 자모)이 섞인 것. 자음은 그 초성으로 시작하는 음절이나
+    /// 같은 자음 글자에, 나머지 글자는 같은 글자에 맞는 연속 구간이 이름 비교형에 있으면 맞다(`ㅂㄱㅅ` → 보고서).
+    Initials(String),
+}
+
+/// 호환 자모 자음 → 초성 번호(ㄱ 0 … ㅎ 18). 겹받침 자음(ㄳ 등)은 초성이 아니다.
+fn choseong_index(c: char) -> Option<u32> {
+    const CHO: &str = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ";
+    CHO.chars().position(|x| x == c).map(|i| i as u32)
+}
+
+/// 비교형 낱말이 초성 무늬인가: 2글자 이상이고 초성이 될 자음이 하나라도 있다. 자음 하나만은 너무 넓어 그대로 둔다.
+fn initials_pattern(f: &[u8]) -> Option<String> {
+    let s = std::str::from_utf8(f).ok()?;
+    (s.chars().count() >= 2 && s.chars().any(|c| choseong_index(c).is_some())).then(|| s.to_string())
+}
+
+#[derive(Clone, Copy)]
+enum Ini {
+    /// 그 초성으로 시작하는 음절의 코드 범위 [lo, hi]와 자음 글자 코드.
+    Cho(u32, u32, u32),
+    Ch(u32),
+}
+
+impl Ini {
+    fn compile(p: &str) -> Vec<Ini> {
+        p.chars()
+            .map(|c| match choseong_index(c) {
+                Some(i) => Ini::Cho(0xAC00 + 588 * i, 0xAC00 + 588 * i + 587, c as u32),
+                None => Ini::Ch(c as u32),
+            })
+            .collect()
+    }
+
+    #[inline]
+    fn eq(self, c: u32) -> bool {
+        match self {
+            Ini::Ch(x) => x == c,
+            Ini::Cho(lo, hi, j) => (lo..=hi).contains(&c) || c == j,
+        }
+    }
+}
+
+/// UTF-8 글자 하나(비교형 버퍼는 올바른 UTF-8이다). (코드, 바이트 수). 잘린 끝은 0으로 읽는다.
+#[inline]
+fn decode_at(s: &[u8], i: usize) -> (u32, usize) {
+    let b = s[i];
+    let at = |k: usize| (s.get(i + k).copied().unwrap_or(0) & 0x3F) as u32;
+    if b < 0x80 {
+        (b as u32, 1)
+    } else if b < 0xE0 {
+        (((b & 0x1F) as u32) << 6 | at(1), 2)
+    } else if b < 0xF0 {
+        (((b & 0x0F) as u32) << 12 | at(1) << 6 | at(2), 3)
+    } else {
+        (((b & 0x07) as u32) << 18 | at(1) << 12 | at(2) << 6 | at(3), 4)
+    }
+}
+
+/// 초성 무늬에 반드시 그대로 들어 있는 가장 긴 조각(자음이 아닌 글자 연속, 후보 좁히기용). 없으면 빈 값.
+fn initials_hint(p: &str) -> Vec<u8> {
+    p.split(|c| choseong_index(c).is_some()).max_by_key(|s| s.len()).unwrap_or("").as_bytes().to_vec()
+}
+
+/// 이름 비교형에 초성 무늬에 맞는 연속 구간이 있는가.
+fn initials_match(pat: &[Ini], fold: &[u8]) -> bool {
+    let Some(&first) = pat.first() else { return true };
+    let mut i = 0;
+    while i < fold.len() {
+        let (c, n) = decode_at(fold, i);
+        if first.eq(c) {
+            let mut j = i + n;
+            let mut ok = true;
+            for p in &pat[1..] {
+                if j >= fold.len() {
+                    // 남은 글자가 무늬보다 짧다: 뒤 시작점도 맞을 수 없다.
+                    return false;
+                }
+                let (d, m) = decode_at(fold, j);
+                if !p.eq(d) {
+                    ok = false;
+                    break;
+                }
+                j += m;
+            }
+            if ok {
+                return true;
+            }
+        }
+        i += n;
+    }
+    false
+}
+
+/// 조사 대체 검색(SEARCHQ1)용: 이름 낱말 끝 조사를 뗀 질의. 뗄 낱말이 없으면 None.
+fn relaxed(q: &Query) -> Option<Query> {
+    if q.error.is_some() {
+        return None;
+    }
+    let mut r = q.clone();
+    let mut changed = false;
+    for w in &mut r.words {
+        if let Some(stem) = std::str::from_utf8(w).ok().and_then(kfind_core::strip_particle) {
+            *w = stem.as_bytes().to_vec();
+            changed = true;
+        }
+    }
+    // 글자 그대로 순위(Q-F3)는 원래 낱말 기준이라 뗀 질의에서는 쓰지 않는다.
+    r.literal.clear();
+    changed.then_some(r)
 }
 
 impl Query {
@@ -169,6 +279,8 @@ pub fn parse_at(text: &str, today: (i64, u32, u32)) -> Query {
                         NameTerm::Word(w) => q.not.push(w),
                         NameTerm::Symbol(s) => q.not_symbols.push(s),
                         NameTerm::Wild(w) => q.not_wild.push(w),
+                        // `name_term`은 초성 무늬를 만들지 않는다.
+                        NameTerm::Initials(_) => {}
                     }
                 }
                 continue;
@@ -249,6 +361,11 @@ pub fn parse_at(text: &str, today: (i64, u32, u32)) -> Query {
             continue;
         }
         let f = fold_b(&t);
+        if let Some(p) = initials_pattern(&f) {
+            // 초성 자리는 그 자음 글자 자체에도 맞으므로 이름에 자모가 그대로 든 것(기존 일치)도 찾는다.
+            q.any.push(vec![NameTerm::Initials(p)]);
+            continue;
+        }
         if !f.is_empty() {
             let raw = t.to_lowercase();
             if raw.as_bytes() != f.as_slice() {
@@ -591,6 +708,7 @@ enum Term<'q> {
     Word(Finder<'q>),
     Symbol(Symbol<'q>),
     Wild(&'q str),
+    Initials(Vec<Ini>),
 }
 
 impl<'q> Term<'q> {
@@ -599,6 +717,7 @@ impl<'q> Term<'q> {
             NameTerm::Word(w) => Term::Word(Finder::new(w.as_slice())),
             NameTerm::Symbol(s) => Term::Symbol(Symbol::new(s)),
             NameTerm::Wild(w) => Term::Wild(w),
+            NameTerm::Initials(p) => Term::Initials(Ini::compile(p)),
         }
     }
 
@@ -608,6 +727,7 @@ impl<'q> Term<'q> {
             Term::Word(f) => f.find(v.fold_of(i)).is_some(),
             Term::Symbol(s) => s.in_name(v.name_of(i)),
             Term::Wild(w) => wild_match(w, v.name_of(i)),
+            Term::Initials(p) => initials_match(p, v.fold_of(i)),
         }
     }
 }
@@ -1163,6 +1283,7 @@ fn run(
         .iter()
         .filter_map(|g| match g.as_slice() {
             [NameTerm::Wild(w)] => Some(wild_hint(w)).filter(|h| !h.is_empty()),
+            [NameTerm::Initials(p)] => Some(initials_hint(p)).filter(|h| !h.is_empty()),
             _ => None,
         })
         .collect();
@@ -1208,6 +1329,13 @@ fn run(
     Ok(merge(v, outs, opts.limit, opts.sort, collect))
 }
 
+/// 원래 질의가 0건일 때 부른다: 조사를 뗀 질의로 처음부터 찾아 1건 이상이면 그 결과(SEARCHQ1).
+fn run_relaxed(v: &View, q: &Query, opts: &Options, collect: bool) -> Result<Option<(usize, Vec<u32>, Vec<u32>)>> {
+    let Some(r) = relaxed(q) else { return Ok(None) };
+    let out = run(v, &r, opts, None, collect, false)?;
+    Ok((out.0 > 0).then_some(out))
+}
+
 fn check(q: &Query) -> Result<()> {
     match &q.error {
         Some(e) => Err(Error::Query(e.clone())),
@@ -1217,7 +1345,12 @@ fn check(q: &Query) -> Result<()> {
 
 /// 한 번 질의(앞 결과를 쓰지 않음).
 pub fn search(v: &View, q: &Query, opts: &Options) -> Result<Results> {
-    let (total, top, _) = run(v, q, opts, None, false, false)?;
+    let (mut total, mut top, _) = run(v, q, opts, None, false, false)?;
+    if total == 0 {
+        if let Some((t, tp, _)) = run_relaxed(v, q, opts, false)? {
+            (total, top) = (t, tp);
+        }
+    }
     Ok(Results {
         total,
         top,
@@ -1370,6 +1503,14 @@ impl Searcher {
                 return Err(e);
             }
         };
+        if total == 0 {
+            match run_relaxed(v, q, opts, false) {
+                // 조사를 뗀 결과는 이 질의의 일치가 아니므로 좁히기에 쓰지 않는다(다음 입력은 처음부터).
+                Ok(Some((total, top, _))) => return Ok(Results { total, top, narrowed: false }),
+                Ok(None) => {}
+                Err(e) => return Err(e),
+            }
+        }
         self.last = if ids.len() <= self.max_keep {
             Some(Last {
                 generation,

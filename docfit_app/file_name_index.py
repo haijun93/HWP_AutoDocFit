@@ -77,6 +77,8 @@ def _engine_alt(term):
 def _engine_terms(query):
     """서비스에 보낼 낱말. 여기서 빠진 조건은 받은 뒤에 거른다(제외·확장자)."""
     terms = [t for t in map(_term, query.words) if t]
+    # 초성 무늬는 비교형(글자·숫자만)이라 그대로 보낸다. 서비스도 초성으로 찾는다(SEARCHQ1).
+    terms += [term.text for term in query.initials]
     for group in query.any:
         alts = [_engine_alt(term) for term in group]
         if all(alts):
@@ -201,7 +203,7 @@ def search(ask, query, *, roots, extensions, kinds=None, start=None, end=None, s
     """
     query = name_query.parse(query)
     # 조사 폴더가 없으면 드라이브 전체로 넓히지 않는다.
-    if not roots or not query.searchable or not (query.extended or query.excludes or any(map(_term, query.words))):
+    if not roots or not query.searchable or not (query.extended or query.excludes or query.initials or any(map(_term, query.words))):
         return [], "skipped"
     if not _SLOTS.acquire(blocking=False):
         return [], "unavailable"

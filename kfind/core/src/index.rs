@@ -1110,7 +1110,42 @@ impl Index {
     fn resolve_opts(&self, query: &str, opts: &SearchOptions) -> Result<ParsedQuery> {
         let mut parsed = self.resolve_inner(query, opts.split)?;
         add_phrases(&mut parsed, &opts.phrases);
+        if let Some(relaxed) = self.relax_particles(&parsed, opts)? {
+            parsed = relaxed;
+        }
         Ok(parsed)
+    }
+
+    /// 조사 대체 검색(SEARCHQ1): 검색어가 색인의 어떤 살아 있는 문장에도 맞지 않고(범위 거르기 전), 낱말 끝 조사를
+    /// 뗀 줄기로는 맞는 문장이 있으면 그 해석을 돌려준다. 원래 질의에 맞는 문장이 하나라도 있으면 None이라 기존
+    /// 결과·순위는 그대로다. 구문(`opts.phrases`) 낱말은 떼지 않는다. `search`·`count`·`match_sentences`·묶음
+    /// 검색이 모두 이 해석을 쓰므로 서로 어긋나지 않는다.
+    fn relax_particles(&self, parsed: &ParsedQuery, opts: &SearchOptions) -> Result<Option<ParsedQuery>> {
+        let phrase_words: Vec<String> = opts.phrases.iter().map(|p| crate::fold(p)).collect();
+        let stems: Vec<Option<&str>> = parsed
+            .words
+            .iter()
+            .map(|w| if phrase_words.contains(&w.text) { None } else { crate::query::strip_particle(&w.text) })
+            .collect();
+        if stems.iter().all(Option::is_none) {
+            return Ok(None);
+        }
+        let any_live = |p: &ParsedQuery| -> Result<bool> {
+            let mut budget = Budget::new(opts);
+            Ok(self.eval_unscoped(p, &mut budget)?.iter().any(|s| !s.0.is_empty()))
+        };
+        if any_live(parsed)? {
+            return Ok(None);
+        }
+        let text: Vec<&str> = parsed.words.iter().zip(&stems).filter(|(w, _)| !phrase_words.contains(&w.text)).map(|(w, s)| s.unwrap_or(&w.text)).collect();
+        let mut relaxed = self.resolve_inner(&text.join(" "), opts.split)?;
+        add_phrases(&mut relaxed, &opts.phrases);
+        for d in &parsed.dropped {
+            if !relaxed.dropped.contains(d) {
+                relaxed.dropped.push(d.clone());
+            }
+        }
+        Ok(if any_live(&relaxed)? { Some(relaxed) } else { None })
     }
 
     /// 제외어용 문서 집합(KFC2): 비교형 낱말이 붙어 있는 그대로(나누지 않음) 들어 있는 문장이 하나라도 있는 살아 있는
@@ -2108,7 +2143,11 @@ impl Index {
                 }
                 if let Some(common) = &mut common_docs { *common &= docs; } else { common_docs = Some(docs); }
             }
-            let common_docs = common_docs.unwrap_or_default();
+            let mut common_docs = common_docs.unwrap_or_default();
+            // 폴더·파일 형식·날짜 범위도 search_groups(eval_all)와 같게 거른다(SEARCHQ2: 전에는 개수만 범위를 무시했다).
+            if let Some(scope) = candidate_docs_for_query(view, &[], opts)? {
+                common_docs &= scope;
+            }
             let tables = view.seg.tables();
             for local in &common_docs {
                 budget.tick()?;

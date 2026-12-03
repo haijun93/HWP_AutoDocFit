@@ -28,7 +28,7 @@ pub use index::{DocHit, FolderOverview, Index, Order, Ranking, SearchCounts, Sea
 pub use qcache::{QueryCacheOptions, QueryCacheStats};
 pub use query::{
     MIN_WORD_CHARS, ParsedQuery, QuerySyntax, QueryWord, SplitMode, parse_date_term, parse_ext_term,
-    parse_groups, parse_query, parse_query_syntax, split_semicolon_groups, stem_suffixes,
+    parse_groups, parse_query, parse_query_syntax, split_semicolon_groups, stem_suffixes, strip_particle,
 };
 pub mod name_syntax;
 pub use segment::FORMAT_VERSION;
