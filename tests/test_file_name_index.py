@@ -191,11 +191,12 @@ class FileSearchNamesIndexTest(unittest.TestCase):
                          "INVALID_INPUT")
 
     def test_typed_symbols_never_become_names_query_syntax(self):
-        path = self.make("-계획;ext.txt")
-        self.assertEqual(self.names_of('-계획;ext "'.rstrip(' "')), [path.name])
+        # 낱말 앞의 -·! 는 제외(QMINUS1)라 낱말 가운데에 둔다.
+        path = self.make("예-계획;ext.txt")
+        self.assertEqual(self.names_of('예-계획;ext "'.rstrip(' "')), [path.name])
         for request in self.names.requests:
             terms = request["text"].split(" path:")[0]
-            self.assertEqual(terms, "계획ext")
+            self.assertEqual(terms, "예계획ext")
 
     def asked_terms(self, query):
         """파일명 색인에 보낸 낱말 부분(path: 앞)."""
@@ -224,13 +225,14 @@ class FileSearchNamesIndexTest(unittest.TestCase):
                 (";", '";"'),
                 ("-", '"-"'),
                 ("!", '"!"'),
-                ("--", '"-"'),          # 앞의 -·! 는 제외 연산자로 읽히므로 뗀다(결과가 줄지 않는다).
-                ("!(", '"("'),
-                ("-_-", '"_-"'),
+                # 앞에 -·! 가 붙은 낱말은 제외(QMINUS1). 찾을 낱말로 보내지 않고 받은 뒤에 거른다.
+                ("--", ""),
+                ("!(", ""),
+                ("-_-", ""),
                 ("(\\)", '"("'),        # 이름에 올 수 없는 글자(경로 구분자·따옴표)는 빼고 한 조각만
                 ('"(', '"("'),
                 ("계획 _", '계획 "_"'),
-                ("계획 -초안", "계획 초안"),
+                ("계획 -초안", "계획"),
                 # 글자·숫자가 없으면 일부 기호를 빼고 보내지 않는다(색인이 글자 그대로 찾는다).
                 ("★_★", '"★_★"'),
                 ("예산★_", "예산★"),

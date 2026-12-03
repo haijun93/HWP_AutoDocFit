@@ -201,7 +201,7 @@ def search(ask, query, *, roots, extensions, kinds=None, start=None, end=None, s
     """
     query = name_query.parse(query)
     # 조사 폴더가 없으면 드라이브 전체로 넓히지 않는다.
-    if not roots or not query.searchable or not (query.extended or any(map(_term, query.words))):
+    if not roots or not query.searchable or not (query.extended or query.excludes or any(map(_term, query.words))):
         return [], "skipped"
     if not _SLOTS.acquire(blocking=False):
         return [], "unavailable"

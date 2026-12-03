@@ -469,10 +469,11 @@ class ExtraNameFolders:
                query=None):
         """메모리의 목록에서 이름에 낱말이 모두 든 항목. 디스크를 건드리지 않는다.
 
-        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)가 확장 문법이면 그 조건으로 거른다.
+        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)가 확장 문법이거나 제외 낱말이 있으면 그 조건으로 거른다.
         반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
         """
-        extended = query is not None and query.extended
+        # 확장 문법이 아니어도 `-낱말` 제외가 있으면 그 조건으로 거른다(QMINUS1).
+        extended = query is not None and (query.extended or bool(query.excludes))
         if not (query.searchable if extended else words):
             return [], False
         wanted = {ext for ext in (str(e).lower().lstrip(".") for e in extensions)
