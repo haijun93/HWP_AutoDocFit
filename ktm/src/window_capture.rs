@@ -34,6 +34,9 @@ const SCENARIOS: &[&str] = &[
     "24_error_incomplete",
     "25_long_labels",
     "26_preview",
+    "27_period_custom",
+    "28_period_6months",
+    "29_sidebar_index",
 ];
 
 fn rows() -> Vec<Row> {
@@ -116,6 +119,9 @@ unsafe fn setup(h: HWND, name: &str) {
             u.status_text.clear();
             u.hotkey_error.clear();
             u.within_open = false;
+            u.days_open = false;
+            u.index_docs = None;
+            u.index_folders = None;
             u.timing = None;
             u.elapsed_secs = None;
             u.coverage = None;
@@ -127,7 +133,7 @@ unsafe fn setup(h: HWND, name: &str) {
             "03_results" | "05_date_7d" | "06_date_30d" | "07_ext_pdf" | "08_options_open" | "09_autocomplete"
             | "12_stats" | "13_stats_history" | "14_settings" | "15_sidebar" | "16_grid" | "17_collapsed"
             | "19_within_open" | "20_status_text" | "10_error" | "11_searching" | "22_date_today" | "23_date_year"
-            | "24_error_incomplete" | "26_preview" => "예산",
+            | "24_error_incomplete" | "26_preview" | "27_period_custom" | "28_period_6months" | "29_sidebar_index" => "예산",
             "21_mixed_names" => "budget 예산",
             "04_related_chips" => "예산; 공사 계약; 안전관리계획",
             "18_no_results" => "존재하지않는검색어",
@@ -156,6 +162,10 @@ unsafe fn setup(h: HWND, name: &str) {
             u.terms = vec!["예산".into()];
             u.timing = Some(Instant::now());
             u.elapsed_secs = Some(0.01);
+            // 합성 색인 개요(상태줄 '전체 문서·폴더', 사이드바 폴더별 문서 수).
+            u.index_docs = Some(12_345);
+            u.index_folders = Some(vec![("C:/문서/기획".into(), 3_210), ("C:/문서/재정".into(), 1_204),
+                ("D:/보고/2026".into(), 88), ("D:/회계".into(), 7)]);
         };
         edit(|u| {
             u.state.recent_queries = vec!["예산".into(), "공사 계약".into(), "안전관리계획".into()];
@@ -268,6 +278,24 @@ unsafe fn setup(h: HWND, name: &str) {
                     result_phase(u);
                     u.state.date_filter = DateFilter::ThisYear;
                 }
+                "27_period_custom" => {
+                    result_phase(u);
+                    u.state.date_filter = DateFilter::Custom;
+                    u.state.options.days = Some(45);
+                    u.state.custom_date_range = Some((20261019, 20261203));
+                    u.days_open = true;
+                }
+                "28_period_6months" => {
+                    result_phase(u);
+                    u.state.date_filter = DateFilter::Custom;
+                    u.state.options.days = Some(180);
+                    u.state.custom_date_range = Some((20260603, 20261203));
+                }
+                "29_sidebar_index" => {
+                    result_phase(u);
+                    u.state.options.sidebar_open = true;
+                    u.smart_presets = vec![ktm::settings::SmartPreset { name: "한글 문서 30일".into(), file_types: vec!["hwp".into()], days: Some(30), exclude_filename: false, within_query: String::new() }];
+                }
                 "24_error_incomplete" => {
                     u.state.phase = Phase::Error;
                     u.state.query = query.into();
@@ -281,6 +309,13 @@ unsafe fn setup(h: HWND, name: &str) {
         let extra = if with(|u| u.state.options.sidebar_open) { scale(h, ktm::layout::SIDEBAR_W) } else { 0 };
         SetWindowPos(h, null_mut(), -32000, -32000, bw + extra, bh, SWP_NOZORDER | SWP_NOACTIVATE);
         layout(h);
+        if name == "19_within_open" {
+            SetWindowTextW(with(|u| u.within_edit), wide("집행").as_ptr());
+        }
+        if with(|u| u.days_open) {
+            // 입력칸 글자를 쓰면 EN_CHANGE 가 같은 기간(45일)을 다시 정할 뿐 상태는 바뀌지 않는다.
+            SetWindowTextW(with(|u| u.days_edit), wide("45").as_ptr());
+        }
         pump(30);
     }
 }
@@ -362,6 +397,7 @@ unsafe fn snapshot(h: HWND, path: &Path) -> Result<(), String> {
         for (ed, visible) in [
             (with(|u| u.edit), true),
             (with(|u| u.within_edit), with(|u| u.within_open && u.modal.is_none())),
+            (with(|u| u.days_edit), with(|u| u.days_open && u.modal.is_none())),
         ] {
             if !visible || ed.is_null() {
                 continue;
@@ -391,6 +427,65 @@ unsafe fn snapshot(h: HWND, path: &Path) -> Result<(), String> {
             return Err("캡처 실패".into());
         }
         write_png(path, r.right, r.bottom, &pixels)
+    }
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn PrintWindow(hwnd: HWND, hdc: HDC, flags: u32) -> i32;
+}
+
+/// 틀·자식 창까지 포함한 실제 창 전체를 PrintWindow 로 찍는다(메모리 DC 캡처에는 틀이 없다).
+/// '오른쪽 위 세로 막대' 같은 틀·자식 창 문제를 보려는 것이다.
+unsafe fn snapshot_window(h: HWND, path: &Path) -> Result<(), String> {
+    unsafe {
+        let mut wr: RECT = std::mem::zeroed();
+        GetWindowRect(h, &mut wr);
+        let (w, ht) = (wr.right - wr.left, wr.bottom - wr.top);
+        let screen = GetDC(null_mut());
+        let mem = CreateCompatibleDC(screen);
+        let bm = CreateCompatibleBitmap(screen, w, ht);
+        let old = SelectObject(mem, bm);
+        // 창은 화면 밖(-32000)이라 DWM 합성본(PW_RENDERFULLCONTENT)은 검게 나온다: 창이 직접 그리게 한다(0).
+        let printed = PrintWindow(h, mem, 0);
+        SelectObject(mem, old);
+        let mut info: BITMAPINFO = std::mem::zeroed();
+        info.bmiHeader.biSize = std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -ht;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        let mut pixels = vec![0u8; (w * ht * 4).max(0) as usize];
+        let got = GetDIBits(screen, bm, 0, ht as u32, pixels.as_mut_ptr().cast(), &mut info, DIB_RGB_COLORS);
+        DeleteObject(bm);
+        DeleteDC(mem);
+        ReleaseDC(null_mut(), screen);
+        if printed == 0 || got == 0 {
+            return Err("PrintWindow 실패".into());
+        }
+        write_png(path, w, ht, &pixels)
+    }
+}
+
+/// 보이는 자식 창 목록. 검색칸·결과 내 칸·직접 일수 칸 말고 보이는 것이 있으면 이상한 막대의 후보다.
+unsafe fn visible_children(h: HWND) -> Vec<String> {
+    unsafe {
+        let known = with(|u| [u.edit, u.within_edit, u.days_edit]);
+        let mut out = Vec::new();
+        let mut child = GetWindow(h, GW_CHILD);
+        while !child.is_null() {
+            if IsWindowVisible(child) != 0 {
+                let mut rc: RECT = std::mem::zeroed();
+                GetWindowRect(child, &mut rc);
+                let mut pt = POINT { x: rc.left, y: rc.top };
+                ScreenToClient(h, &mut pt);
+                let name = if child == known[0] { "검색칸" } else if child == known[1] { "결과 내 칸" } else if child == known[2] { "직접 일수 칸" } else { "알 수 없는 자식 창" };
+                out.push(format!("{name} {},{} {}x{}", pt.x, pt.y, rc.right - rc.left, rc.bottom - rc.top));
+            }
+            child = GetWindow(child, GW_HWNDNEXT);
+        }
+        out
     }
 }
 
@@ -503,13 +598,30 @@ unsafe fn interaction_checks(h: HWND) -> Vec<String> {
         let pad = scale(h, 12);
         let side_w = { let full = scale(h, SIDEBAR_W); with(|u| ktm::layout::sidebar_width_px(u.state.options.sidebar_open, r.right, full)) };
         let before = with(|u| u.state.query.clone());
-        for (i, df) in [DateFilter::All, DateFilter::Today, DateFilter::Last7Days, DateFilter::Last30Days, DateFilter::ThisYear].into_iter().enumerate() {
-            let rc = with(|u| quick_controls(h,u).dates[i+1]);
+        for (i, label) in DATE_LABELS.iter().enumerate().skip(1).take(7) {
+            let rc = with(|u| quick_controls(h,u).dates[i]);
             click(h, (rc.left+rc.right)/2, (rc.top+rc.bottom)/2);
-            let (got, query) = with(|u| (u.state.date_filter,u.state.query.clone()));
-            check(&format!("기간 칩 {}", DATE_LABELS[i+1]),got==df && query==before,
-                format!("date_filter={got:?} query={query:?}"));
+            let (chip, days, query) = with(|u| (tm_state::active_period_chip(&u.state), u.state.options.days, u.state.query.clone()));
+            check(&format!("기간 칩 {label}"), chip == Some(i - 1) && days == tm_state::DATE_RANGE_CHOICES[i - 1] && query == before,
+                format!("chip={chip:?} days={days:?} query={query:?}"));
         }
+        // '직접 일수' 칩 → 칩 자리에 입력칸이 뜨고, 숫자를 넣으면 그 일수로 기간이 정해진다.
+        let rc = with(|u| quick_controls(h,u).dates[8]);
+        click(h, (rc.left+rc.right)/2, (rc.top+rc.bottom)/2);
+        let days_ed = with(|u| u.days_edit);
+        let mut er: RECT = std::mem::zeroed();
+        GetWindowRect(days_ed, &mut er);
+        let mut pt = POINT { x: er.left, y: er.top };
+        ScreenToClient(h, &mut pt);
+        let inside = pt.x >= rc.left && pt.y >= rc.top && pt.x + (er.right - er.left) <= rc.right && pt.y + (er.bottom - er.top) <= rc.bottom;
+        check("직접 일수 칩 입력칸", with(|u| u.days_open) && IsWindowVisible(days_ed) != 0 && inside,
+            format!("edit={},{} chip={},{}..{},{}", pt.x, pt.y, rc.left, rc.top, rc.right, rc.bottom));
+        SetWindowTextW(days_ed, wide("45").as_ptr());
+        let (chip, days, range) = with(|u| (tm_state::active_period_chip(&u.state), u.state.options.days, u.state.custom_date_range));
+        check("직접 일수 45일", chip == Some(7) && days == Some(45) && range.is_some(), format!("chip={chip:?} days={days:?} range={range:?}"));
+        let rc = with(|u| quick_controls(h,u).dates[1]);
+        click(h, (rc.left+rc.right)/2, (rc.top+rc.bottom)/2);
+        check("없음 칩이 입력칸 닫음", !with(|u| u.days_open) && IsWindowVisible(days_ed) == 0, String::new());
         for (i, ext) in [None,Some("hwp"),Some("pdf"),Some("docx"),Some("xlsx")].into_iter().enumerate() {
             edit(|u| u.state.selected_ext=None);
             let rc = with(|u| quick_controls(h,u).extensions[i+1]);
@@ -521,11 +633,42 @@ unsafe fn interaction_checks(h: HWND) -> Vec<String> {
         check("폴더 칩",with(|u|u.state.selected_folder.as_deref()==Some("기획")),"기획".into());
         // 요약 줄의 접기 영역이 기간·형식 클릭을 가로채지 않는지도 실제 상태로 확인한다.
         let summary=with(|u|quick_controls(h,u).bands.summary);
-        let group_left=pad+side_w+(r.right-pad-side_w-scale(h,132)).max(0)/3;
-        let group_right=r.right-scale(h,132);
+        let cells=ktm::layout::summary_rects(side_w,pad,r.right,summary.top,summary.bottom,scale(h,100));
+        let mid=|c: RECT| ((c.left+c.right)/2,(c.top+c.bottom)/2);
         let old=with(|u|u.state.options.collapsed_filename);
-        click(h,(3*group_left+group_right)/4,(summary.top+summary.bottom)/2);
+        let (x,y)=mid(cells.filename); click(h,x,y);
         check("요약 파일명 접기",with(|u|u.state.options.collapsed_filename)!=old,"상태 전이".into());
+        let old=with(|u|u.state.options.collapsed_body);
+        let (x,y)=mid(cells.body); click(h,x,y);
+        check("요약 본문 접기",with(|u|u.state.options.collapsed_body)!=old,"상태 전이".into());
+        let old=with(|u|u.state.options.grid_view);
+        let (x,y)=mid(cells.view); click(h,x,y);
+        check("요약 보기 전환",with(|u|u.state.options.grid_view)!=old,"상태 전이".into());
+        click(h,x,y);
+        edit(|u|{u.state.options.collapsed_filename=false;u.state.options.collapsed_body=false;});
+        // 결과 내 칸을 열어도 '결과 내:' 제목이 입력칸에 가려지지 않는다(입력칸은 제목 오른쪽).
+        {
+            let spans = option_spans(pad + side_w, r.right - pad);
+            let top = with(|u| quick_controls(h, u).bands.options.top);
+            let oy = top + with(|u| quick_controls(h, u).option_line_height) / 2;
+            click(h, (spans[5].0 + spans[5].1) / 2, oy);
+            let ed = with(|u| u.within_edit);
+            let mut er: RECT = std::mem::zeroed();
+            GetWindowRect(ed, &mut er);
+            let mut pt = POINT { x: er.left, y: er.top };
+            ScreenToClient(h, &mut pt);
+            let dc = GetDC(h);
+            let old = SelectObject(dc, with(|u| u.small));
+            let prefix = frame::text_width(dc, "결과 내:");
+            SelectObject(dc, old);
+            ReleaseDC(h, dc);
+            let ok = with(|u| u.within_open) && IsWindowVisible(ed) != 0 && pt.x >= spans[5].0 + prefix
+                && pt.x + (er.right - er.left) <= spans[5].1;
+            check("결과 내 제목 보임", ok, format!("edit_left={} span={:?} prefix={prefix}", pt.x, spans[5]));
+            edit(|u| u.within_open = false);
+            layout(h);
+            SetFocus(with(|u| u.edit));
+        }
         // 옵션 단추([옵션])를 누르면 팝업(모두 포함 등)이 열렸다 닫힌다.
         let spans = option_spans(pad + side_w, r.right - pad);
         let oy = bands.options.top + with(|u|quick_controls(h,u).option_line_height)/2;
@@ -541,6 +684,43 @@ unsafe fn interaction_checks(h: HWND) -> Vec<String> {
             check("옵션 팝업 '하나 이상'", mode == tm_state::MatchMode::AnyTerm, format!("{mode:?}"));
             click(h, ox, oy);
         }
+        // 사이드바: 그린 줄(sidebar_model)의 가운데를 실제 창 프로시저로 눌러 그 줄의 동작이 일어나는지.
+        edit(|u| {
+            u.state.options.sidebar_open = true;
+            u.state.selected_folder = None;
+            u.state.recent_queries = vec!["예산".into(), "공사 계약".into(), "안전관리계획".into()];
+            u.recent_query_times = vec![0, 0, 0];
+        });
+        let (bw0, bh0) = BASE_SIZE.with(|c| c.get());
+        SetWindowPos(h, null_mut(), -32000, -32000, bw0 + scale(h, SIDEBAR_W), bh0, SWP_NOZORDER | SWP_NOACTIVATE);
+        layout(h);
+        let mut r: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut r);
+        let side_w = ktm::layout::sidebar_width_px(true, r.right, scale(h, SIDEBAR_W));
+        let rows = with(|u| sidebar_model(u));
+        let row_mid = |want: SidebarHit| rows.iter().position(|row| row.hit == Some(want)).map(|i| {
+            let rc = ktm::layout::sidebar_row_rect(i, side_w, scale(h, 100));
+            // 가운데가 상태줄 위면 보이는 줄(눌려야 함), 아니면 가려진 줄(눌리면 안 됨).
+            let y = (rc.top + rc.bottom) / 2;
+            (side_w / 3, y, y < r.bottom - scale(h, STATUS_H))
+        });
+        if let Some((x, y, visible)) = row_mid(SidebarHit::IndexedFolder(1)) {
+            click(h, x, y);
+            let got = with(|u| u.state.selected_folder.clone());
+            check("사이드바 폴더 줄", (got.as_deref() == Some("C:\\문서\\재정")) == visible, format!("visible={visible} folder={got:?}"));
+        }
+        if let Some((x, y, visible)) = row_mid(SidebarHit::History(1)) {
+            click(h, x, y);
+            let got = with(|u| u.state.query.clone());
+            check("사이드바 최근 검색 줄", (got == "공사 계약") == visible, format!("visible={visible} query={got:?}"));
+        }
+        if let Some((x, y, visible)) = row_mid(SidebarHit::ClearHistory) {
+            click(h, x, y);
+            let left = with(|u| u.state.recent_queries.len());
+            check("사이드바 전체 지우기 줄", (left == 0) == visible, format!("visible={visible} recent={left}"));
+        }
+        edit(|u| u.state.options.sidebar_open = false);
+        SetWindowPos(h, null_mut(), -32000, -32000, bw0, bh0, SWP_NOZORDER | SWP_NOACTIVATE);
         layout(h);
         log
     }
@@ -554,6 +734,13 @@ pub unsafe fn run(h: HWND, dir: &Path, dpi: i32, scenario: &str) -> Result<(), S
 {}", std::backtrace::Backtrace::force_capture());
         }));
         frame::set_dpi_override(dpi);
+        if std::env::args().any(|a| a == "high-contrast") {
+            // 시스템 설정을 바꾸지 않고 '고대비 검정' 시스템 색으로 고대비 테마를 흉내 낸다(캡처 전용).
+            let sys = ui_theme::SysColors { window: 0x000000, window_text: 0xFFFFFF, highlight: 0xFFEB1A,
+                highlight_text: 0x000000, btn_face: 0x000000, gray_text: 0x3FF23F, hotlight: 0x00FFFF };
+            ui_theme::store(ui_theme::Theme::derive(ui_theme::ThemePref::System, false, true, &sys));
+            frame::apply_theme(h);
+        }
         create_fonts(h);
         // `--size 520x300` 처럼 논리 크기(96dpi 기준)를 주면 그 크기로 만든다(최소 창 크기 점검용).
         let (lw, lh) = std::env::args()
@@ -602,6 +789,16 @@ pub unsafe fn run(h: HWND, dir: &Path, dpi: i32, scenario: &str) -> Result<(), S
             std::fs::write(file.with_extension("txt"),geometry.join("\n")).map_err(|e|e.to_string())?;
 
             report.push(format!("장면 {name}: {}", file.file_name().unwrap().to_string_lossy()));
+            let children = visible_children(h);
+            let stray = children.iter().any(|c| c.starts_with("알 수 없는"));
+            report.push(format!("{} 자식 창 {name}: {}", if stray { "FAIL" } else { "PASS" }, children.join(" / ")));
+            if *name == "03_results" || *name == "19_within_open" || *name == "27_period_custom" {
+                let whole = dir.join(format!("{name}_{dpi}dpi_window.png"));
+                match snapshot_window(h, &whole) {
+                    Ok(()) => report.push(format!("창 전체 {name}: {}", whole.file_name().unwrap().to_string_lossy())),
+                    Err(e) => report.push(format!("창 전체 {name}: 찍지 못함({e})")),
+                }
+            }
         }
         setup(h, "03_results");
         report.extend(interaction_checks(h));

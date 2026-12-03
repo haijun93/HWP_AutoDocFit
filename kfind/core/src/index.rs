@@ -189,6 +189,13 @@ pub struct SearchResult {
     pub partial: bool,
 }
 
+/// 색인 전체 개요(`Index::folder_overview`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FolderOverview {
+    pub total_docs: u64,
+    pub folders: Vec<FolderCount>,
+}
+
 /// 개수만 낸 결과(`Index::count`). 값은 같은 검색어·방법의 `search` 합계와 같다.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SearchCounts {
@@ -2123,6 +2130,39 @@ impl Index {
         }
         budget.check()?;
         Ok(SearchCounts { words, dropped, total_sentences, total_docs, generation: self.generation })
+    }
+
+    /// 색인 전체 개요: 살아 있는 문서 수와, 문서가 '직접' 들어 있는 폴더별 문서 수(내림차순·이름순).
+    /// 폴더 비트맵은 상위 폴더를 모두 포함하므로 (폴더 문서 수 − 바로 아래 하위 폴더들의 문서 수)로 구한다.
+    pub fn folder_overview(&self) -> Result<FolderOverview> {
+        guard(|| {
+            let mut total_docs = 0u64;
+            let mut subtree: HashMap<String, u64> = HashMap::new();
+            for view in &self.views {
+                total_docs += view.seg.n_docs as u64 - view.doc_deleted.len();
+                for (folder, bm) in view.seg.folder_postings()? {
+                    let live = bm.len() - (&bm & &view.doc_deleted).len();
+                    if live > 0 {
+                        *subtree.entry(folder).or_default() += live;
+                    }
+                }
+            }
+            let mut direct = subtree.clone();
+            for (folder, count) in &subtree {
+                if let Some(idx) = folder.rfind('/') {
+                    if let Some(parent) = direct.get_mut(&folder[..idx]) {
+                        *parent = parent.saturating_sub(*count);
+                    }
+                }
+            }
+            let mut folders: Vec<FolderCount> = direct
+                .into_iter()
+                .filter(|(_, c)| *c > 0)
+                .map(|(folder, c)| FolderCount { folder, doc_count: c.min(u32::MAX as u64) as u32, sentence_count: 0 })
+                .collect();
+            folders.sort_unstable_by(|a, b| b.doc_count.cmp(&a.doc_count).then_with(|| a.folder.cmp(&b.folder)));
+            Ok(FolderOverview { total_docs, folders })
+        })
     }
 
     /// 폴더별 결과 수 집계 API (요구사항 5).

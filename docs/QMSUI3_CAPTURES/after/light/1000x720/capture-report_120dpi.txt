@@ -1,0 +1,125 @@
+PASS 배치 01_empty: 띠 순서=true, 칩 교차 없음=true
+장면 01_empty: 01_empty_120dpi.png
+PASS 자식 창 01_empty: 검색칸 25,52 1200x30
+PASS 배치 02_empty_history: 띠 순서=true, 칩 교차 없음=true
+장면 02_empty_history: 02_empty_history_120dpi.png
+PASS 자식 창 02_empty_history: 검색칸 25,52 1200x30
+PASS 배치 03_results: 띠 순서=true, 칩 교차 없음=true
+장면 03_results: 03_results_120dpi.png
+PASS 자식 창 03_results: 검색칸 25,52 1200x30
+창 전체 03_results: 03_results_120dpi_window.png
+PASS 배치 04_related_chips: 띠 순서=true, 칩 교차 없음=true
+장면 04_related_chips: 04_related_chips_120dpi.png
+PASS 자식 창 04_related_chips: 검색칸 25,52 1200x30
+PASS 배치 05_date_7d: 띠 순서=true, 칩 교차 없음=true
+장면 05_date_7d: 05_date_7d_120dpi.png
+PASS 자식 창 05_date_7d: 검색칸 25,52 1200x30
+PASS 배치 06_date_30d: 띠 순서=true, 칩 교차 없음=true
+장면 06_date_30d: 06_date_30d_120dpi.png
+PASS 자식 창 06_date_30d: 검색칸 25,52 1200x30
+PASS 배치 07_ext_pdf: 띠 순서=true, 칩 교차 없음=true
+장면 07_ext_pdf: 07_ext_pdf_120dpi.png
+PASS 자식 창 07_ext_pdf: 검색칸 25,52 1200x30
+PASS 배치 08_options_open: 띠 순서=true, 칩 교차 없음=true
+장면 08_options_open: 08_options_open_120dpi.png
+PASS 자식 창 08_options_open: 검색칸 25,52 1200x30
+PASS 배치 09_autocomplete: 띠 순서=true, 칩 교차 없음=true
+장면 09_autocomplete: 09_autocomplete_120dpi.png
+PASS 자식 창 09_autocomplete: 검색칸 25,52 1200x30
+PASS 배치 10_error: 띠 순서=true, 칩 교차 없음=true
+장면 10_error: 10_error_120dpi.png
+PASS 자식 창 10_error: 검색칸 25,52 1200x30
+PASS 배치 11_searching: 띠 순서=true, 칩 교차 없음=true
+장면 11_searching: 11_searching_120dpi.png
+PASS 자식 창 11_searching: 검색칸 25,52 1200x30
+PASS 배치 12_stats: 띠 순서=true, 칩 교차 없음=true
+장면 12_stats: 12_stats_120dpi.png
+PASS 자식 창 12_stats: 
+PASS 배치 13_stats_history: 띠 순서=true, 칩 교차 없음=true
+장면 13_stats_history: 13_stats_history_120dpi.png
+PASS 자식 창 13_stats_history: 
+PASS 배치 14_settings: 띠 순서=true, 칩 교차 없음=true
+장면 14_settings: 14_settings_120dpi.png
+PASS 자식 창 14_settings: 
+PASS 배치 15_sidebar: 띠 순서=true, 칩 교차 없음=true
+장면 15_sidebar: 15_sidebar_120dpi.png
+PASS 자식 창 15_sidebar: 검색칸 300,52 1200x30
+PASS 배치 16_grid: 띠 순서=true, 칩 교차 없음=true
+장면 16_grid: 16_grid_120dpi.png
+PASS 자식 창 16_grid: 검색칸 25,52 1200x30
+PASS 배치 17_collapsed: 띠 순서=true, 칩 교차 없음=true
+장면 17_collapsed: 17_collapsed_120dpi.png
+PASS 자식 창 17_collapsed: 검색칸 25,52 1200x30
+PASS 배치 18_no_results: 띠 순서=true, 칩 교차 없음=true
+장면 18_no_results: 18_no_results_120dpi.png
+PASS 자식 창 18_no_results: 검색칸 25,52 1200x30
+PASS 배치 19_within_open: 띠 순서=true, 칩 교차 없음=true
+장면 19_within_open: 19_within_open_120dpi.png
+PASS 자식 창 19_within_open: 검색칸 25,52 1200x30 / 결과 내 칸 837,98 240x30
+창 전체 19_within_open: 19_within_open_120dpi_window.png
+PASS 배치 20_status_text: 띠 순서=true, 칩 교차 없음=true
+장면 20_status_text: 20_status_text_120dpi.png
+PASS 자식 창 20_status_text: 검색칸 25,52 1200x30
+PASS 배치 21_mixed_names: 띠 순서=true, 칩 교차 없음=true
+장면 21_mixed_names: 21_mixed_names_120dpi.png
+PASS 자식 창 21_mixed_names: 검색칸 25,52 1200x30
+PASS 배치 22_date_today: 띠 순서=true, 칩 교차 없음=true
+장면 22_date_today: 22_date_today_120dpi.png
+PASS 자식 창 22_date_today: 검색칸 25,52 1200x30
+PASS 배치 23_date_year: 띠 순서=true, 칩 교차 없음=true
+장면 23_date_year: 23_date_year_120dpi.png
+PASS 자식 창 23_date_year: 검색칸 25,52 1200x30
+PASS 배치 24_error_incomplete: 띠 순서=true, 칩 교차 없음=true
+장면 24_error_incomplete: 24_error_incomplete_120dpi.png
+PASS 자식 창 24_error_incomplete: 검색칸 25,52 1200x30
+PASS 배치 25_long_labels: 띠 순서=true, 칩 교차 없음=true
+장면 25_long_labels: 25_long_labels_120dpi.png
+PASS 자식 창 25_long_labels: 검색칸 25,52 1200x30
+PASS 배치 26_preview: 띠 순서=true, 칩 교차 없음=true
+장면 26_preview: 26_preview_120dpi.png
+PASS 자식 창 26_preview: 검색칸 25,52 1200x30
+PASS 배치 27_period_custom: 띠 순서=true, 칩 교차 없음=true
+장면 27_period_custom: 27_period_custom_120dpi.png
+PASS 자식 창 27_period_custom: 검색칸 25,52 1200x30 / 직접 일수 칸 408,133 75x26
+창 전체 27_period_custom: 27_period_custom_120dpi_window.png
+PASS 배치 28_period_6months: 띠 순서=true, 칩 교차 없음=true
+장면 28_period_6months: 28_period_6months_120dpi.png
+PASS 자식 창 28_period_6months: 검색칸 25,52 1200x30
+PASS 배치 29_sidebar_index: 띠 순서=true, 칩 교차 없음=true
+장면 29_sidebar_index: 29_sidebar_index_120dpi.png
+PASS 자식 창 29_sidebar_index: 검색칸 300,52 1200x30
+PASS 히트 통계 칩: x=980 y=20 code=1
+PASS 히트 설정 칩: x=1082 y=20 code=1
+PASS 히트 최소화: x=1165 y=20 code=1
+PASS 히트 닫기: x=1222 y=20 code=1
+PASS 히트 제목 줄 빈 곳: code=2
+PASS 통계 칩 클릭: modal=Some(Statistics)
+PASS 설정 칩 클릭: modal=Some(Settings)
+PASS 기간 칩 없음: chip=Some(0) days=None query="예산"
+PASS 기간 칩 오늘: chip=Some(1) days=Some(0) query="예산"
+PASS 기간 칩 7일: chip=Some(2) days=Some(7) query="예산"
+PASS 기간 칩 30일: chip=Some(3) days=Some(30) query="예산"
+PASS 기간 칩 90일: chip=Some(4) days=Some(90) query="예산"
+PASS 기간 칩 6개월: chip=Some(5) days=Some(180) query="예산"
+PASS 기간 칩 1년: chip=Some(6) days=Some(365) query="예산"
+PASS 직접 일수 칩 입력칸: edit=408,133 chip=406,131..485,161
+PASS 직접 일수 45일: chip=Some(7) days=Some(45) range=Some((20261020, 20261204))
+PASS 없음 칩이 입력칸 닫음: 
+PASS 형식 칩 전체: ext=None
+PASS 형식 칩 HWP: ext=Some("hwp")
+PASS 형식 칩 PDF: ext=Some("pdf")
+PASS 형식 칩 DOC: ext=Some("docx")
+PASS 형식 칩 XLS: ext=Some("xlsx")
+PASS 폴더 칩: 기획
+PASS 요약 파일명 접기: 상태 전이
+PASS 요약 본문 접기: 상태 전이
+PASS 요약 보기 전환: 상태 전이
+PASS 결과 내 제목 보임: edit_left=837 span=(777, 1082) prefix=53
+PASS [옵션] 단추: false -> true
+PASS 옵션 팝업 '하나 이상': AnyTerm
+PASS 사이드바 폴더 줄: visible=true folder=Some("C:\\문서\\재정")
+PASS 사이드바 최근 검색 줄: visible=true query="공사 계약"
+PASS 사이드바 전체 지우기 줄: visible=true recent=0
+PASS 테마 알림 반영: kind=Light
+PASS 설정 창 테마 즉시 반영: kind=Dark
+PASS Ctrl+L 테마 저장: kind=Light
