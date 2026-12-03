@@ -17,7 +17,7 @@ import 'timemachine_colors.dart';
 import '../../core/theme/app_theme.dart';
 
 /// 본문·위계검색 한 번의 결과(정렬을 함께 넘겨 화면 정렬 표시와 맞춘다).
-typedef _ContentSearchOutcome = ({String sort, List<TimemachineContentResult> items});
+typedef _ContentSearchOutcome = ({String sort, List<TimemachineContentResult> items, String? hint});
 
 class TimemachineScreen extends StatefulWidget {
   const TimemachineScreen({super.key, required this.api});
@@ -108,6 +108,8 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   int _fileSearchRevision = 0;
   /// 이름 검색 문법 안내(백엔드 `query_notice`). 파일 검색 쪽이 목록 쪽보다 자세해 먼저 보인다.
   String? _fileQueryNotice, _listQueryNotice;
+  /// 초성·조사 대체 검색 안내(백엔드 `search_hint`, SEARCHQ2). 이름 찾기 열 보기·본문/위계 결과 위에 보인다.
+  String? _fileSearchHint, _contentSearchHint;
   static const _nameSyntaxHelp = '파일 이름 검색 문법\n'
       '*.hwp  보고?  : 와일드카드(이름 전체)\n'
       '(보고|계획)  : 하나라도\n'
@@ -389,7 +391,9 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     });
     final rawItems = response['items'];
     final items = rawItems is List ? rawItems.map((raw) => TimemachineContentResult.fromJson(Map<String, Object?>.from(raw as Map), query: query)).toList() : <TimemachineContentResult>[];
+    final hint = response['search_hint'];
     return (
+      hint: hint is String && hint.isNotEmpty ? hint : null,
       sort: activeSort,
       items: relatedMode
           ? _sortContentResults(items, 'hierarchy_relevance')
@@ -402,6 +406,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     setState(() {
       _contentSort = outcome.sort;
       _contentResults = outcome.items;
+      _contentSearchHint = outcome.hint;
     });
   }
 
@@ -429,6 +434,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     ++_contentSearchRevision; // 열려 있던 미리보기 응답도 버린다.
     setState(() {
       _contentResults = [];
+      _contentSearchHint = null;
       _selectedContentResult = null;
       _preview = null;
       _contentSort = _defaultContentSort(tab);
@@ -575,17 +581,19 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         _fileSearchResults = [];
         _fileSearchActive = false;
         _fileQueryNotice = null;
+        _fileSearchHint = null;
       });
       return;
     }
     try {
-      String? notice;
+      String? notice, hint;
       final roots = _settings?['roots'];
       String? namesIndex;
       final results = await _api.fileSearch(
         query,
         onNamesIndex: (state) => namesIndex = state,
         onNotice: (value) => notice = value,
+        onHint: (value) => hint = value,
         kinds: _selectedKinds.isEmpty ? null : _selectedKinds.toList(),
         roots: roots is List ? roots.map((e) => '$e').toList() : null,
         start: _start == null ? null : _start!.millisecondsSinceEpoch / 1000,
@@ -596,6 +604,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         _fileSearchResults = results;
         _fileSearchNamesIndex = namesIndex;
         _fileQueryNotice = notice;
+        _fileSearchHint = hint;
         _fileSearchActive = true;
         _fileSearchSupported = true;
       });
@@ -1234,11 +1243,17 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                         : _unifiedArea(),
                   )
                 : (_contentMode || _relatedMode)
-                ? Column(children: [if (_contentMode) _contentSearchPanel(), Expanded(child: _contentResultsView())])
+                ? Column(children: [
+                    if (_contentMode) _contentSearchPanel(),
+                    if (_contentSearchHint != null && _contentResults.isNotEmpty) _searchHintLine(_contentSearchHint!),
+                    Expanded(child: _contentResultsView()),
+                  ])
                 : (_fileTableView && _fileSearchSupported
                     ? Row(children: [
                         Expanded(flex: 3, child: Column(children: [
                           if (_namesIndexNotice != null) _namesIndexNoticeLine(_namesIndexNotice!),
+                          if (_fileSearchActive && _fileSearchHint != null && _fileSearchResults.isNotEmpty)
+                            _searchHintLine(_fileSearchHint!),
                           Expanded(child: _fileSearchTable(_fileSearchActive ? _fileSearchResults : _items)),
                         ])),
                         if (_selectedContentResult != null || _previewLoading) ...[
@@ -1263,6 +1278,14 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
       _ => null,
     };
   }
+
+  /// 초성·조사 대체로 찾았을 때 결과 위 한 줄(백엔드 `search_hint`, SEARCHQ2). 오류가 아니라 보통 글자색이다.
+  Widget _searchHintLine(String text) => Padding(
+    key: const ValueKey('tm-search-hint'),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+    child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 12, color: TimemachineColors.of(context).secondaryText)),
+  );
 
   Widget _namesIndexNoticeLine(String text) => Padding(
     key: const ValueKey('tm-names-index-notice'),

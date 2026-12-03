@@ -2136,7 +2136,11 @@ impl Index {
                 }
                 if let Some(common) = &mut common_docs { *common &= docs; } else { common_docs = Some(docs); }
             }
-            let common_docs = common_docs.unwrap_or_default();
+            let mut common_docs = common_docs.unwrap_or_default();
+            // 폴더·파일 형식·날짜 범위도 search_groups(eval_all)와 같게 거른다(SEARCHQ2: 전에는 개수만 범위를 무시했다).
+            if let Some(scope) = candidate_docs_for_query(view, &[], opts)? {
+                common_docs &= scope;
+            }
             let tables = view.seg.tables();
             for local in &common_docs {
                 budget.tick()?;

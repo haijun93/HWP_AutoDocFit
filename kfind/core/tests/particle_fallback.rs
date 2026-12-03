@@ -83,3 +83,34 @@ fn unchanged_when_stem_also_misses_or_too_short() {
     // 줄기가 1글자가 되면 떼지 않는다.
     assert_eq!(docs_of(&index, "주의"), (vec![], vec!["주의".into()]));
 }
+
+/// SEARCHQ2: 앱 본문·위계 탭이 쓰는 진입점(관련도·위계 순, 묶음, 개수, 일치 문장, 날짜별 개수, 날짜 범위)이
+/// 조사를 뗀 해석에서도 같은 문서·개수를 낸다.
+#[test]
+fn every_entry_point_agrees_on_the_relaxed_query() {
+    use kfind_core::{DateInterval, Order};
+    let index = corpus("agree");
+    let all = SearchOptions { top: 0, ..SearchOptions::default() };
+    for q in ["예산; 편성", "예산의 편성", "무더위쉼터를 20개소로 확대", "쉼터를", "예산의; 편성을"] {
+        let r = index.search_groups(q, &all).unwrap();
+        assert!(r.total_docs > 0, "{q}: 조사를 떼고 찾아야 한다");
+        let mut ids: Vec<u64> = r.hits.iter().map(|h| h.doc_id).collect();
+        ids.sort();
+        let h = index.search_groups_by(q, &all, Order::Hierarchy).unwrap();
+        let mut hier: Vec<u64> = h.hits.iter().map(|h| h.doc_id).collect();
+        hier.sort();
+        assert_eq!(hier, ids, "{q}: 위계 순도 같은 문서");
+        assert_eq!(h.words.iter().map(|w| &w.text).collect::<Vec<_>>(), r.words.iter().map(|w| &w.text).collect::<Vec<_>>(), "{q}");
+        let c = index.count_groups(q, &all).unwrap();
+        assert_eq!((c.total_docs, c.total_sentences), (r.total_docs, r.total_sentences), "{q}: 개수");
+        let by_date: u32 = index.count_by_date_histogram(q, &all, DateInterval::Month).unwrap().iter().map(|d| d.doc_count).sum();
+        assert_eq!(by_date as usize, r.total_docs, "{q}: 날짜별 개수 합");
+        if !q.contains(';') {
+            assert_eq!(index.match_sentences(q, &all).unwrap().len() as u64, r.total_sentences, "{q}: 일치 문장");
+        }
+        // 날짜 범위로 모두 걸러져도 조사 해석은 범위 전 기준이라 결과·개수가 함께 0이다.
+        let later = SearchOptions { start_date: Some(20270101), ..all.clone() };
+        let (r2, c2) = (index.search_groups(q, &later).unwrap(), index.count_groups(q, &later).unwrap());
+        assert_eq!((r2.total_docs, c2.total_docs), (0, 0), "{q}: 범위 밖");
+    }
+}

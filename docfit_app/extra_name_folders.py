@@ -472,7 +472,7 @@ class ExtraNameFolders:
         ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)가 확장 문법이면 그 조건으로 거른다.
         반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
         """
-        extended = query is not None and query.extended
+        extended = query is not None and bool(query.extended or query.initials)
         if not (query.searchable if extended else words):
             return [], False
         wanted = {ext for ext in (str(e).lower().lstrip(".") for e in extensions)

@@ -5,13 +5,19 @@
 
 확장 문법(와일드카드·``a|b``·``size:``·``dm:``·``ext:``·``path:``·따옴표 등)이 없는 입력은 전처럼 공백으로 나눈
 낱말을 글자 그대로 찾는다(``-낱말``도 글자 그대로). 확장 문법을 쓰면 ``-낱말``·``!낱말``은 제외다.
+
+초성 무늬 낱말(``ㅂㄱㅅ``·``보고ㅅ``)은 이름 비교형에서 초성으로 찾는다. 결과가 0건이면 호출자가 :func:`relaxed`
+(조사를 뗀 질의)로 다시 찾는다(SEARCHQ2, :mod:`korean_query`).
 """
 from __future__ import annotations
 
+import copy
 from datetime import date, datetime, timedelta
 import math
 import re
 import unicodedata
+
+from . import korean_query
 
 ERROR_HEAD = "검색 문법: "
 VALUE_GUIDE = "크기·날짜를 모르는 항목은 제외(폴더는 크기 없음)"
@@ -259,19 +265,25 @@ class NameQuery:
         self.modified = None        # (lo, hi) 초, [lo, hi)
         self.kind = None            # "file" | "folder"
         self.engine_values = []     # 색인 서비스에 그대로 보낼 size:·dm:
+        self.initials = []          # korean_query.Initials: 이름 비교형에 모두 맞아야 한다(SEARCHQ2)
+        self.groups = 1             # `;` 묶음 수. 2개 이상이면 조사 대체 검색을 하지 않는다.
         self.error = None
         self.extended = False       # 전처럼 낱말만 보는 입력이 아니다
         self.needs_syntax = False   # 옛 색인 서비스의 답을 믿을 수 없다
 
     @property
     def searchable(self):
-        return not self.error and bool(self.words or self.excludes or self.any or self.paths or self.exts
-                                       or self.size or self.modified or self.kind)
+        return not self.error and bool(self.words or self.initials or self.excludes or self.any or self.paths
+                                       or self.exts or self.size or self.modified or self.kind)
 
     def matches_name(self, name, *, is_dir, parent=""):
         """이름·확장자·종류·경로 조건. ``name``은 NFC·casefold."""
         if not all(word in name for word in self.words):
             return False
+        if self.initials:
+            folded = korean_query.compact(name)
+            if not all(term(folded) for term in self.initials):
+                return False
         if not self.extended:
             return True
         if self.kind and (self.kind == "folder") != is_dir:
@@ -411,6 +423,10 @@ def _add(query, token, today):
     if negate:
         query.excludes.append(_Term(_text(body)))
     elif _text(body) not in ("-", "!"):
+        initials = None if folders or any(q for _, q in body) else korean_query.initials(_text(last))
+        if initials:
+            query.initials.append(initials)
+            return
         # `a\b`만으로는 확장 문법으로 보지 않는다(이름 찾기는 전처럼 글자 그대로).
         if folders:
             query.paths += [_fold(_text(p)) for p in folders if _text(p) not in ("", ".", "..", "?")]
@@ -418,13 +434,31 @@ def _add(query, token, today):
             query.words.append(_fold(_text(last)))
 
 
+def relaxed(query):
+    """조사 대체 검색(SEARCHQ2): 낱말 끝 조사를 뗀 질의. 뗄 낱말이 없거나 `;` 묶음이 2개 이상이면 None.
+
+    원래 질의의 결과가 0건일 때만 쓴다(퀵몽땅검색 ``kfind_names::query``의 ``relaxed``와 같다).
+    """
+    if query.error or query.groups > 1:
+        return None
+    words = [korean_query.strip_particle(word) or word for word in query.words]
+    if words == query.words:
+        return None
+    result = copy.copy(query)
+    result.words = words
+    return result
+
+
 def parse(text, *, today=None):
-    """검색어 → :class:`NameQuery`. ``today``는 (년, 월, 일)."""
+    """검색어 → :class:`NameQuery`. ``today``는 (년, 월, 일). 이미 해석한 :class:`NameQuery`는 그대로 돌려준다."""
+    if isinstance(text, NameQuery):
+        return text
     text = unicodedata.normalize("NFC", str(text or ""))
     today = date(*today) if today else date.today()
     query = NameQuery()
     try:
         groups = [_tokens(group) for group in _groups(text)]
+        query.groups = max(1, sum(1 for tokens in groups if tokens))
         for tokens in groups:
             if _spaced_group(tokens):
                 raise _Error("괄호 안에는 `|`로 나눈 낱말만 쓸 수 있습니다(예: (보고|계획)).")
@@ -437,7 +471,13 @@ def parse(text, *, today=None):
     # 따옴표 구문(`"a b"`)은 이름에 `"`가 올 수 없으므로 확장 문법으로 읽는다.
     if not query.extended and not re.search(r'"[^"]+"', text):
         plain = NameQuery()
-        plain.words = text.casefold().split()
+        plain.groups = query.groups
+        for word in text.casefold().split():
+            initials = korean_query.initials(word)
+            if initials:
+                plain.initials.append(initials)
+            else:
+                plain.words.append(word)
         return plain
     query.extended = True
     return query

@@ -20,7 +20,7 @@ import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 
-from docfit_core.timemachine import name_query, thumbs
+from docfit_core.timemachine import korean_query, name_query, thumbs
 from docfit_core.path_utils import path_is_within
 from docfit_core.timemachine.content_search import ContentSearchIndex
 from docfit_core.timemachine.search_backend import ModeSearchBackend, RustBackend, SearchBackend, SqliteBackend
@@ -1484,7 +1484,18 @@ class TimemachineService:
         rows = self._search_rows(query, hierarchy=True, limit=limit, sort=sort, start=payload.get("start"), end=payload.get("end"))
         for row in rows:
             row["file_name"] = row["name"]
-        return {"ok": True, "mode": "query", "items": rows, **self._engine_status()}
+        return {"ok": True, "mode": "query", "items": rows, **self._engine_status(), **self._content_hint(query, rows)}
+
+    def _content_hint(self, query, rows):
+        """본문·위계 결과 위 안내(SEARCHQ2). 색인 서비스가 조사를 뗀 줄기로 찾았으면 그 줄기를 알린다.
+
+        서비스는 결과·개수 모두 같은 해석(조사를 뗀 질의)으로 내고, 결과 줄의 ``match_counts`` 열쇠가 그 낱말이다.
+        """
+        if not rows or rows[0].get("engine") != "kfind":
+            return {}
+        hint = korean_query.content_hint(self.content_index.parse_query(query)["terms"],
+                                         list(rows[0].get("match_counts") or ()))
+        return {"search_hint": hint} if hint else {}
 
     def _file_search(self, payload):
         """이름 찾기: 본문 색인 목록에 kfind 파일명 색인(아직 본문 색인 전인 새 파일)과 추가 폴더를 보탠다."""
@@ -1494,9 +1505,22 @@ class TimemachineService:
             raise ValueError("결과 개수를 확인해 주세요.")
         if kinds is not None and (not isinstance(kinds, list) or any(k not in KINDS for k in kinds)):
             raise ValueError("종류 필터를 확인해 주세요.")
+        parsed = name_query.parse(query)
+        if parsed.error:      # 0건이 아니라 안내(query_notice)를 보인다.
+            return [], "skipped", None
+        items, state = self._file_search_once(parsed, limit, start, end, kinds)
+        used = parsed
+        # 조사 대체 검색(SEARCHQ2): 모든 출처를 합쳐 0건일 때만 조사를 뗀 질의로 다시 찾는다(퀵몽땅검색과 같다).
+        relaxed = None if items else name_query.relaxed(parsed)
+        if relaxed is not None:
+            again, again_state = self._file_search_once(relaxed, limit, start, end, kinds)
+            if again:
+                items, state, used = again, again_state, relaxed
+        hint = korean_query.search_hint(parsed, used, [item["name"] for item in items if item.get("name")])
+        return items, state, hint
+
+    def _file_search_once(self, query, limit, start, end, kinds):
         roots = self._usable_roots()
-        if name_query.parse(query).error:      # 0건이 아니라 안내(query_notice)를 보인다.
-            return [], "skipped"
         items = self.content_index.search_files(query, roots=roots, limit=limit, start=start, end=end,
                                                 kinds=kinds)
         names_query = getattr(self.kfind, "names_query", None)
@@ -1715,7 +1739,7 @@ class TimemachineService:
                 start=payload.get("start"), end=payload.get("end"))
             for row in rows:
                 row["file_name"] = row["name"]
-            return {"ok": True, "items": rows, **self._engine_status()}
+            return {"ok": True, "items": rows, **self._engine_status(), **self._content_hint(query, rows)}
         if action == "content_export_markdown":
             self._search_backend_mode()
             target = payload.get("path")
@@ -1737,7 +1761,7 @@ class TimemachineService:
             Path(target).write_text("\n".join(lines), encoding="utf-8")
             return {"ok": True, "path": os.path.abspath(target), "count": len(rows)}
         if action == "file_search":
-            items, names_index = self._file_search(payload)
+            items, names_index, hint = self._file_search(payload)
             # 이름 검색 결과에는 타임라인 항목 번호가 없다. 화면은 경로로 열고, 폴더·형식 칸은 여기서 채운다.
             rules = Rules()
             items = [{**item, "folder": os.path.dirname(item["path"]),
@@ -1747,6 +1771,8 @@ class TimemachineService:
             notice = self._name_query_notice(payload.get("query"), names_index)
             if notice:
                 result["query_notice"] = notice
+            if hint:
+                result["search_hint"] = hint
             return result
         if action == "related_search":
             path = payload.get("path")

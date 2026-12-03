@@ -287,6 +287,7 @@ class TimemachineApi {
   Future<List<TimemachineItem>> fileSearch(
     String query, {
     void Function(String? notice)? onNotice,
+    void Function(String? hint)? onHint,
     int limit = 200,
     List<String>? kinds,
     List<String>? roots,
@@ -310,6 +311,9 @@ class TimemachineApi {
     final namesIndex = response['names_index'];
     onNamesIndex?.call(namesIndex is String ? namesIndex : null);
     onNotice?.call(response['query_notice'] as String?);
+    // 초성·조사 대체로 찾았을 때의 한 줄 안내(SEARCHQ2). 구형 서비스는 주지 않는다.
+    final hint = response['search_hint'];
+    onHint?.call(hint is String && hint.isNotEmpty ? hint : null);
     final raw = response['items'];
     if (raw is! List) return [];
     final results = <TimemachineItem>[];
