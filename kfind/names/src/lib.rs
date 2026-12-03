@@ -22,6 +22,7 @@ pub mod ntfs;
 pub mod query;
 pub mod seg;
 pub mod source;
+pub mod suggest;
 #[cfg(windows)]
 pub mod walk;
 #[cfg(windows)]

@@ -151,7 +151,174 @@ pub enum SidebarHit {
     Preset(usize),
     History(usize),
     ClearHistory,
+    /// '인덱싱된 폴더' 머리글 오른쪽의 '+' 단추.
+    AddFolder,
 }
+
+/// 사이드바 '추천 경로'의 앞 세 칸(이름, 사용자 폴더 아래 영문 이름). 그 뒤는 드라이브다.
+pub const RECOMMENDED_FOLDERS: [(&str, &str); 3] =
+    [("바탕 화면", "Desktop"), ("문서", "Documents"), ("다운로드", "Downloads")];
+
+/// 사이드바 한 줄: 그리기와 클릭 판정이 같은 목록을 쓴다(QMSUI3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SidebarRow {
+    pub label: String,
+    /// 오른쪽 끝에 붙는 글자(폴더별 문서 수 'n개' 또는 '+' 단추).
+    pub count: String,
+    /// 머리글(굵게·흐리게 그리고 누를 수 없음).
+    pub header: bool,
+    pub hit: Option<SidebarHit>,
+}
+
+/// 사이드바 줄 목록. 순서는 `hit_sidebar`(옛 순수 판정)와 같다: 머리글 뒤 인덱싱된 폴더(문서 수),
+/// 추천 경로(바탕 화면·문서·다운로드·드라이브), 스마트 폴더(프리셋), 최근 검색, 전체 지우기.
+pub fn sidebar_rows(folders: &[(String, u32)], drives: &[String], presets: &[String], history: &[String]) -> Vec<SidebarRow> {
+    let row = |label: String, count: String, header: bool, hit: Option<SidebarHit>| SidebarRow { label, count, header, hit };
+    let mut rows = vec![
+        row("〈  검색 범위".into(), String::new(), true, Some(SidebarHit::Toggle)),
+        row("인덱싱된 폴더".into(), "+".into(), true, None),
+    ];
+    rows.extend(folders.iter().enumerate().map(|(i, (name, count))| {
+        row(name.clone(), format!("{}개", thousands(*count as u64)), false, Some(SidebarHit::IndexedFolder(i)))
+    }));
+    rows.push(row("추천 경로".into(), String::new(), true, None));
+    let recommended = RECOMMENDED_FOLDERS.iter().map(|(label, _)| label.to_string()).chain(drives.iter().cloned());
+    rows.extend(recommended.enumerate().map(|(i, label)| row(label, String::new(), false, Some(SidebarHit::Recommended(i)))));
+    rows.push(row("스마트 폴더".into(), String::new(), true, None));
+    rows.extend(presets.iter().enumerate().map(|(i, name)| row(format!("◆ {name}"), String::new(), false, Some(SidebarHit::Preset(i)))));
+    rows.push(row("최근 검색".into(), String::new(), true, None));
+    rows.extend(history.iter().enumerate().map(|(i, label)| row(label.clone(), String::new(), false, Some(SidebarHit::History(i)))));
+    rows.push(row("전체 지우기".into(), String::new(), false, Some(SidebarHit::ClearHistory)));
+    rows
+}
+
+/// 사이드바 i번째 줄의 화면 사각형(배율 `scale`%, 폭 `side_w` 화소).
+pub fn sidebar_row_rect(index: usize, side_w: i32, scale: i32) -> RECT {
+    let s = |v: i32| v * scale.max(1) / 100;
+    let i = index as i32;
+    RECT { left: 0, top: s(40 + i * SIDEBAR_ROW_H), right: side_w, bottom: s(40 + (i + 1) * SIDEBAR_ROW_H) }
+}
+
+/// 사이드바 '+' 단추 영역(인덱싱된 폴더 머리글 오른쪽 끝).
+pub fn sidebar_add_rect(side_w: i32, scale: i32) -> RECT {
+    let row = sidebar_row_rect(1, side_w, scale);
+    RECT { left: side_w - 38 * scale.max(1) / 100, ..row }
+}
+
+/// `sidebar_rows`로 그린 사이드바의 클릭 판정(그린 사각형과 같은 계산).
+pub fn hit_sidebar_rows(rows: &[SidebarRow], x: i32, y: i32, side_w: i32, scale: i32) -> Option<SidebarHit> {
+    if x < 0 || x >= side_w {
+        return None;
+    }
+    let index = (0..rows.len()).find(|&i| {
+        let rc = sidebar_row_rect(i, side_w, scale);
+        y >= rc.top && y < rc.bottom
+    })?;
+    let add = sidebar_add_rect(side_w, scale);
+    if rows[index].count == "+" && x >= add.left {
+        return Some(SidebarHit::AddFolder);
+    }
+    rows[index].hit
+}
+
+/// 요약 줄의 칸(보기 전환·요약 글자·파일명/본문 접기·복사·CSV). 그리기와 클릭이 같은 값을 쓴다.
+#[derive(Clone, Copy)]
+pub struct SummaryRects {
+    pub view: RECT,
+    pub text: RECT,
+    pub filename: RECT,
+    pub body: RECT,
+    pub copy: RECT,
+    pub csv: RECT,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryHit {
+    View,
+    FilenameGroup,
+    BodyGroup,
+    Copy,
+    Csv,
+}
+
+/// `side`: 사이드바 폭, `pad`: 왼쪽 여백, `right`: 창 폭(모두 화소). 좁아도 칸끼리 겹치지 않는다.
+pub fn summary_rects(side: i32, pad: i32, right: i32, top: i32, bottom: i32, scale: i32) -> SummaryRects {
+    let s = |v: i32| v * scale.max(1) / 100;
+    let span = |l: i32, r: i32| RECT { left: l, top, right: r.max(l), bottom };
+    let left = side + pad;
+    let csv = span(right - s(62), right - s(4));
+    let copy = span((right - s(124)).min(csv.left), (right - s(66)).min(csv.left));
+    let group_right = (right - s(132)).min(copy.left).max(left);
+    let view = span(left, (left + s(22)).min(group_right));
+    let group_left = (left + (right - left - s(132)).max(0) / 3).clamp(view.right, group_right);
+    let mid = group_left + (group_right - group_left) / 2;
+    SummaryRects {
+        view,
+        text: span(view.right, group_left),
+        filename: span(group_left, mid),
+        body: span(mid, group_right),
+        copy,
+        csv,
+    }
+}
+
+pub fn hit_summary(x: i32, y: i32, rects: &SummaryRects) -> Option<SummaryHit> {
+    let inside = |r: RECT| r.right > r.left && hit_quick_band(x, y, r);
+    [
+        (rects.copy, SummaryHit::Copy),
+        (rects.csv, SummaryHit::Csv),
+        (rects.filename, SummaryHit::FilenameGroup),
+        (rects.body, SummaryHit::BodyGroup),
+        (rects.view, SummaryHit::View),
+    ]
+    .into_iter()
+    .find(|(r, _)| inside(*r))
+    .map(|(_, hit)| hit)
+}
+
+/// 천 단위 쉼표.
+pub fn thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// 결과가 있을 때 하단 상태줄 (왼쪽, 오른쪽): 이번 결과 수·폴더 수와 색인 전체 문서·폴더 수.
+pub fn results_status(found: usize, result_folders: usize, totals: Option<(u64, usize)>) -> (String, String) {
+    let left = if result_folders > 0 {
+        format!("결과 {}건 · 폴더 {}곳", thousands(found as u64), thousands(result_folders as u64))
+    } else {
+        format!("결과 {}건", thousands(found as u64))
+    };
+    let right = totals
+        .map(|(docs, folders)| format!("전체 문서 {}개 · 폴더 {}개", thousands(docs), thousands(folders as u64)))
+        .unwrap_or_default();
+    (left, right)
+}
+
+/// '결과 내' 칸이 열렸을 때의 (제목 글자 사각형, 입력칸 사각형). 제목('결과 내:')은 칸 왼쪽에 남고
+/// 입력칸은 그 오른쪽에 놓인다(예전에는 빈 입력칸이 제목까지 덮어 '결과 내'가 사라져 보였다).
+pub fn within_rects(span: (i32, i32), top: i32, height: i32, prefix_w: i32, scale: i32) -> (RECT, RECT) {
+    let s = |v: i32| v * scale.max(1) / 100;
+    let left = span.0 + s(2);
+    let right = (span.1 - s(4)).max(left);
+    let label_right = (left + prefix_w).min(right);
+    let edit_left = (label_right + s(4)).min(right);
+    let inset = s(3).min(height / 4);
+    (
+        RECT { left, top, right: label_right, bottom: top + height },
+        RECT { left: edit_left, top: top + inset, right, bottom: top + height - inset },
+    )
+}
+
+/// 검색어가 비었고 최근 검색이 있을 때의 상태줄 안내.
+pub const QUICK_SEARCH_EMPTY_HINT: &str = "↑↓ 선택 · Enter 열기 · Ctrl+D 즐겨찾기";
 
 /// 사이드바 클릭을 순수 판정한다. y는 클라이언트 좌표, 목록 길이는 그려진 항목 수다.
 pub fn hit_sidebar(
@@ -715,7 +882,8 @@ pub struct MeasuredQuickLayout {
     pub option_line_height: i32,
 }
 
-pub const DATE_LABELS: [&str; 6] = ["기간:", "전체", "오늘", "7일간", "30일간", "올해"];
+/// 기간 칩: 첫 칸은 제목, 1~7번은 `tm_state::DATE_RANGE_CHOICES`(없음·오늘·7·30·90일·6개월·1년), 8번은 직접 일수.
+pub const DATE_LABELS: [&str; 9] = ["기간:", "없음", "오늘", "7일", "30일", "90일", "6개월", "1년", "직접 일수"];
 pub const EXT_LABELS: [&str; 6] = ["형식:", "전체", "HWP", "PDF", "DOC", "XLS"];
 
 /// 결과 한 줄과 미리보기를 함께 넣을 수 있을 때만 하단 미리보기 높이를 확보한다.
@@ -745,16 +913,40 @@ pub fn measured_quick_search_layout(
     related: &[String], folders: &[String], show_options: bool, has_autocomplete: bool,
     measure: impl Fn(&str) -> i32,
 ) -> MeasuredQuickLayout {
-    let s = |v: i32| (v * scale.max(1) / 100).max(1);
+    let full = measured_layout_with(scale, width, height, left, font_height, related, folders, show_options, has_autocomplete, false, &measure);
+    // 낮은 창에서 관련어 칩이 여러 줄이면 요약 줄([복사]·[CSV]·접기)이 상태줄 밑으로 밀려 잘렸다(QMSUI3).
+    // 넘칠 때는 관련어 칩을 첫 줄만 보인다(나머지 묶음은 결과 줄의 묶음 번호로 여전히 보인다).
+    let multi_row = full.related.iter().any(|r| full.related.first().is_some_and(|f| r.top != f.top));
+    let summary_h = s_of(scale, SUMMARY_H).max(font_height + s_of(scale, 8));
+    if multi_row && full.bands.summary.bottom - full.bands.summary.top < summary_h {
+        return measured_layout_with(scale, width, height, left, font_height, related, folders, show_options, has_autocomplete, true, &measure);
+    }
+    full
+}
+
+fn s_of(scale: i32, v: i32) -> i32 {
+    (v * scale.max(1) / 100).max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn measured_layout_with(
+    scale: i32, width: i32, height: i32, left: i32, font_height: i32,
+    related: &[String], folders: &[String], show_options: bool, has_autocomplete: bool,
+    related_first_row_only: bool, measure: &dyn Fn(&str) -> i32,
+) -> MeasuredQuickLayout {
+    let s = |v: i32| s_of(scale, v);
     let gap = s(4);
     let right = (width - s(12)).max(left);
     let row_h = s(FILTER_H).max(font_height + s(8));
     let option_line_height = s(OPTION_H / 2).max(font_height + s(8));
     let mut y = s(HEAD_H + SEARCH_BOX_H + 12);
     let band = |top, bottom| RECT { left, top, right, bottom };
-    let chips = |labels: &[String], top| measured_chip_rects(labels, left, top, right, row_h, gap, s(6), &measure);
+    let chips = |labels: &[String], top| measured_chip_rects(labels, left, top, right, row_h, gap, s(6), measure);
     let related_top = y;
-    let related_rects = if related.len() > 1 { chips(related, y) } else { Vec::new() };
+    let mut related_rects = if related.len() > 1 { chips(related, y) } else { Vec::new() };
+    if related_first_row_only {
+        related_rects.retain(|r| r.top == related_top);
+    }
     if let Some(last) = related_rects.last() { y = last.bottom + gap; }
     let related_band = band(related_top, y);
     let options = band(y, y + option_line_height * if show_options { 2 } else { 1 });
@@ -809,6 +1001,58 @@ pub fn calc_content_top(head: i32, search: i32, tabs: i32, options: i32, filters
     let top = head + search + tabs;
     let b = quick_layout_at(top, i32::MAX, i32::MAX, 100, false, options > 0, false, options, filters, summary, 0);
     b.summary.bottom + if has_ac { ac } else { 0 }
+}
+
+/// 경로 줄임 자리(UNIFIED3, 창의 `fit_path`). `dx`는 글자별 누적 폭(GetTextExtentExPoint)이다. 앞 `head`글자와
+/// `tail..`을 남겨 `budget`(“...” 폭을 뺀 폭) 안에 들게 한다. 마지막 `\`부터는 되도록 남기고(`DT_PATH_ELLIPSIS`와
+/// 같은 모양), 그것도 넘치면 끝쪽만 남긴다. 대리 쌍은 가르지 않는다.
+pub fn path_ellipsis_cut(w: &[u16], dx: &[i32], budget: i32) -> (usize, usize) {
+    let n = w.len().min(dx.len());
+    let width = |a: usize, b: usize| if b <= a { 0 } else { dx[b - 1] - if a == 0 { 0 } else { dx[a - 1] } };
+    let sep = w[..n].iter().rposition(|&c| c == u16::from(b'\\') || c == u16::from(b'/')).unwrap_or(0);
+    let (mut head, mut tail) = (0, n);
+    if sep > 0 && width(sep, n) <= budget {
+        tail = sep;
+        while head < sep && width(0, head + 1) + width(sep, n) <= budget {
+            head += 1;
+        }
+    } else {
+        while tail > 0 && width(tail - 1, n) <= budget {
+            tail -= 1;
+        }
+    }
+    if head > 0 && (0xD800..0xDC00).contains(&w[head - 1]) {
+        head -= 1;
+    }
+    if tail < n && (0xDC00..0xE000).contains(&w[tail]) {
+        tail += 1;
+    }
+    (head, tail)
+}
+
+#[cfg(test)]
+mod path_ellipsis_tests {
+    use super::path_ellipsis_cut;
+
+    fn cut(s: &str, budget: i32) -> String {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        let dx: Vec<i32> = (1..=w.len() as i32).map(|i| i * 10).collect();
+        let (head, tail) = path_ellipsis_cut(&w, &dx, budget);
+        assert!(head <= tail);
+        format!("{}...{}", String::from_utf16_lossy(&w[..head]), String::from_utf16_lossy(&w[tail..]))
+    }
+
+    #[test]
+    fn keeps_the_last_folder_and_as_much_of_the_front_as_fits() {
+        // 글자 10폭. 마지막 칸 `\계약`(3글자) + 앞 4글자.
+        assert_eq!(cut(r"C:\업무\2026\계약", 70), r"C:\업...\계약");
+        // 마지막 칸도 넘치면 끝쪽을 남긴다.
+        assert_eq!(cut(r"C:\아주긴마지막폴더이름", 40), "...폴더이름");
+        assert_eq!(cut("구분자없는긴글", 30), "...는긴글");
+        assert_eq!(cut(r"C:\a", -5), "...");
+        // 대리 쌍(😀)을 가르지 않는다.
+        assert_eq!(cut("😀😀😀", 25), "...😀");
+    }
 }
 
 #[cfg(test)]
@@ -1928,5 +2172,101 @@ mod tests {
         // 미리보기 영역 상단 및 하단 좌표
         let prev_y = bottom - status_h - preview_h;
         assert_eq!(prev_y, 600 - 24 - 64); // 512
+    }
+}
+
+/// QMSUI3: 그리기와 마우스 판정이 같은 함수를 쓰는지(사이드바·요약 줄·기간 칩·상태줄).
+#[cfg(test)]
+mod qmsui3_tests {
+    use super::*;
+
+    fn folders() -> Vec<(String, u32)> { vec![("기획".into(), 3), ("재정".into(), 2)] }
+
+    #[test]
+    fn sidebar_rows_follow_hit_sidebar_for_every_row() {
+        for presets in [0usize, 2] {
+            for history in [0usize, 3] {
+                let drives = vec!["C:\\".to_string(), "D:\\".to_string()];
+                let preset_names: Vec<String> = (0..presets).map(|i| format!("프리셋{i}")).collect();
+                let hist: Vec<String> = (0..history).map(|i| format!("검색{i}")).collect();
+                let rows = sidebar_rows(&folders(), &drives, &preset_names, &hist);
+                let recommended = RECOMMENDED_FOLDERS.len() + drives.len();
+                for (i, row) in rows.iter().enumerate() {
+                    let rc = sidebar_row_rect(i, 220, 100);
+                    let y = (rc.top + rc.bottom) / 2;
+                    // 같은 모델로 판정한 결과가 그린 행의 의미와 같다.
+                    assert_eq!(hit_sidebar_rows(&rows, 20, y, 220, 100), row.hit, "{i} {:?}", row.label);
+                    // 옛 순수 판정(시험 고정)과도 같은 순서다(머리글은 None).
+                    let old = hit_sidebar(20, 40 + i as i32 * SIDEBAR_ROW_H + 1, 220, true, 2, presets, history, recommended);
+                    assert_eq!(old, row.hit.filter(|h| *h != SidebarHit::AddFolder), "{i} {:?}", row.label);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sidebar_rows_show_folder_document_counts_and_known_folders() {
+        let rows = sidebar_rows(&folders(), &["C:\\".into()], &[], &["예산".into()]);
+        let dump: Vec<String> = rows.iter().map(|r| format!("{}|{}", r.label, r.count)).collect();
+        assert_eq!(dump, [
+            "〈  검색 범위|", "인덱싱된 폴더|+", "기획|3개", "재정|2개",
+            "추천 경로|", "바탕 화면|", "문서|", "다운로드|", "C:\\|",
+            "스마트 폴더|", "최근 검색|", "예산|", "전체 지우기|",
+        ]);
+        // '+' 단추는 인덱싱된 폴더 머리글 오른쪽 끝이다(DPI 150%).
+        let head = sidebar_row_rect(1, 330, 150);
+        assert_eq!(hit_sidebar_rows(&rows, 320, (head.top + head.bottom) / 2, 330, 150), Some(SidebarHit::AddFolder));
+        assert_eq!(hit_sidebar_rows(&rows, 20, (head.top + head.bottom) / 2, 330, 150), None);
+        assert_eq!(hit_sidebar_rows(&rows, 331, (head.top + head.bottom) / 2, 330, 150), None);
+    }
+
+    #[test]
+    fn summary_rects_are_disjoint_and_hit_their_own_control() {
+        for scale in [100, 125, 150] {
+            for (side, width) in [(0, 520), (0, 700), (220, 1000)] {
+                let s = |v: i32| v * scale / 100;
+                let rects = summary_rects(s(side), s(12), s(width), 300, 300 + s(32), scale);
+                let all = [rects.view, rects.text, rects.filename, rects.body, rects.copy, rects.csv];
+                for (i, a) in all.iter().enumerate() {
+                    for b in all.iter().skip(i + 1) {
+                        assert!(a.right <= b.left || b.right <= a.left, "{scale} {width} {:?} {:?}", (a.left, a.right), (b.left, b.right));
+                    }
+                }
+                let mid = |r: RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+                for (rc, want) in [(rects.view, Some(SummaryHit::View)), (rects.filename, Some(SummaryHit::FilenameGroup)),
+                    (rects.body, Some(SummaryHit::BodyGroup)), (rects.copy, Some(SummaryHit::Copy)), (rects.csv, Some(SummaryHit::Csv)),
+                    (rects.text, None)] {
+                    let (x, y) = mid(rc);
+                    assert_eq!(hit_summary(x, y, &rects), want, "{scale} {width}");
+                }
+                assert_eq!(hit_summary(rects.copy.left, rects.copy.top - 1, &rects), None);
+            }
+        }
+    }
+
+    #[test]
+    fn within_label_stays_visible_left_of_its_edit() {
+        for scale in [100, 125, 150] {
+            let (label, edit) = within_rects((400, 560), 80, 29 * scale / 100, 52 * scale / 100, scale);
+            assert!(label.right > label.left, "제목 칸이 있어야 한다");
+            assert!(label.right <= edit.left && edit.right > edit.left && edit.right <= 560);
+            assert!(edit.top >= 80 && edit.bottom <= 80 + 29 * scale / 100);
+        }
+        // 아주 좁으면 입력칸이 0폭이 될 수는 있어도 제목을 넘어가지 않는다.
+        let (label, edit) = within_rects((400, 420), 0, 20, 60, 100);
+        assert!(label.right <= edit.left && edit.left <= edit.right);
+    }
+
+    #[test]
+    fn period_chip_labels_cover_none_to_one_year_and_custom_days() {
+        assert_eq!(DATE_LABELS, ["기간:", "없음", "오늘", "7일", "30일", "90일", "6개월", "1년", "직접 일수"]);
+    }
+
+    #[test]
+    fn results_status_shows_result_and_index_totals() {
+        assert_eq!(results_status(7, 3, Some((12345, 56))), ("결과 7건 · 폴더 3곳".to_string(), "전체 문서 12,345개 · 폴더 56개".to_string()));
+        assert_eq!(results_status(0, 0, None), ("결과 0건".to_string(), String::new()));
+        assert_eq!(thousands(1_234_567), "1,234,567");
+        assert_eq!(thousands(999), "999");
     }
 }

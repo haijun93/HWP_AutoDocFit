@@ -14,6 +14,8 @@ pub struct ViewRow {
     pub highlights: Vec<(usize, usize)>,
     pub badges: Vec<String>,
     pub group_highlights: Vec<(usize, usize, usize)>,
+    /// 첫 줄 오른쪽의 수정 날짜·시각(모르면 빈 글자).
+    pub modified: String,
 }
 
 /// Textual view of the related-query chips under the search edit.
@@ -71,7 +73,8 @@ pub fn result_row_with_groups(row: &Row, terms: &[String], groups: &[Vec<String>
             badges.push(badge);
         }
     }
-    ViewRow { kind, name, path, excerpt, highlights, badges, group_highlights }
+    let modified = crate::backend::modified_label(row.date).unwrap_or_default();
+    ViewRow { kind, name, path, excerpt, highlights, badges, group_highlights, modified }
 }
 
 /// The visible text of the empty-query topic buttons, using the painter's exact label rule.
@@ -89,6 +92,21 @@ pub fn recent_searches(state: &State) -> Vec<String> {
             format!("{prefix}{}", entry.query)
         }
     }).collect()
+}
+
+/// 결과가 있을 때 하단 상태줄 "왼쪽 | 오른쪽" (그리기와 같은 `layout::results_status`).
+pub fn status_bar(phase: crate::tm_state::Phase, found: usize, result_folders: usize, totals: Option<(u64, usize)>) -> String {
+    debug_assert_eq!(phase, crate::tm_state::Phase::Results);
+    let (left, right) = crate::layout::results_status(found, result_folders, totals);
+    if right.is_empty() { left } else { format!("{left} | {right}") }
+}
+
+/// 기간 칩 줄. 켜진 칩은 [ ]로 감싼다(그리기와 같은 `tm_state::active_period_chip`).
+pub fn period_chips(state: &State) -> String {
+    let active = crate::tm_state::active_period_chip(state);
+    crate::layout::DATE_LABELS.iter().enumerate().map(|(i, label)| {
+        if i > 0 && active == Some(i - 1) { format!("[{label}]") } else { label.to_string() }
+    }).collect::<Vec<_>>().join(" ")
 }
 
 /// Legacy fixed-band dump retained for API compatibility. Native painting uses
@@ -126,6 +144,7 @@ fn push_band_line(dump: &mut Vec<String>, name: &str, rect: windows_sys::Win32::
 mod tests {
     use super::*;
     use crate::settings::FavoriteQuery;
+    use crate::tm_state::Phase;
 
     fn row(name: &str, parent: &str, snippet: &str, location: &str) -> Row {
         Row { name: name.into(), parent: parent.into(), snippet: snippet.into(), location: location.into(), ..Row::default() }
@@ -241,6 +260,40 @@ mod tests {
         assert_eq!(error[0], "options 114..201 \"통합 검색 | 정렬:관련도 | 형식:전체 | 기간:전체 | 제외:□ | 결과 내:Ctrl+F | [옵션]\"");
         assert_eq!(error[3], "list 285..900 \"결과 목록\"");
         assert_eq!(error[4], "status 864..900 \"검색 서비스 오류\"");
+    }
+
+    #[test]
+    fn every_row_shows_modified_date_and_time_when_known() {
+        let mut body = row("예산.hwp", "C:\\문서", "예산 편성", "3쪽");
+        body.date = 20261101; // 본문 색인은 날짜까지만 안다: 가짜 '오전 12:00'을 붙이지 않는다.
+        let mut name = row("예산.xlsx", "D:\\회계", "", "2.0 KB");
+        name.date = 133_758_000_000_000_000; // 파일명 색인의 FILETIME(시각까지)
+        let mut unknown = row("메모.txt", "C:\\a", "", "");
+        unknown.date = 0;
+        let got: Vec<String> = [body, name, unknown].iter().map(|r| result_row(r, &["예산".into()], &[], false).modified).collect();
+        assert_eq!(got[0], "2026-11-01");
+        assert!(got[1].len() == 16 && got[1].starts_with("2024-") && got[1].contains(':'), "{}", got[1]);
+        assert_eq!(got[2], "");
+    }
+
+    #[test]
+    fn status_bar_dump_has_index_totals_and_no_english_hint() {
+        let line = status_bar(Phase::Results, 7, 3, Some((1200, 48)));
+        assert_eq!(line, "결과 7건 · 폴더 3곳 | 전체 문서 1,200개 · 폴더 48개");
+        for text in [line, crate::layout::QUICK_SEARCH_EMPTY_HINT.to_string(), kfind_core::name_syntax::HELP.to_string()] {
+            assert!(!["Up", "down", "select", "Enter load", "Loading", "Search"].iter().any(|w| text.contains(w)), "{text}");
+        }
+    }
+
+    #[test]
+    fn period_chip_dump_marks_the_active_choice() {
+        let mut state = State::default();
+        assert_eq!(period_chips(&state), "기간: [없음] 오늘 7일 30일 90일 6개월 1년 직접 일수");
+        state.date_filter = crate::tm_state::DateFilter::Custom;
+        state.options.days = Some(180);
+        assert_eq!(period_chips(&state), "기간: 없음 오늘 7일 30일 90일 [6개월] 1년 직접 일수");
+        state.options.days = Some(45);
+        assert_eq!(period_chips(&state), "기간: 없음 오늘 7일 30일 90일 6개월 1년 [직접 일수]");
     }
 
     #[test]

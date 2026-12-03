@@ -12,6 +12,111 @@ pub const TIERS: [(ResultKind, usize); 3] = [
 ];
 pub const OUTPUT_LIMIT: usize = 80;
 
+/// 본문 색인의 위계 수준 중 일반 본문(docfit_core `LEVEL_ORDER`의 `body`, 표 칸 포함). 0~7은 제목·장·절·항과
+/// □·○·-·* 항목이다. UNIFIED3: 통합 검색의 위계 단에는 일치 문장의 가장 높은 위계가 이보다 높은(값이 작은)
+/// 문서만 두고, 일반 본문에서만 일치한 문서는 본문 단으로 보낸다.
+pub const BODY_LEVEL: u8 = 8;
+
+/// UNIFIED3: 파일명 단 맨 앞에 두는 폴더 수. 나머지 일치 폴더는 일치 파일 뒤에 온다.
+pub const LEADING_FOLDERS: usize = 3;
+
+/// UNIFIED3: 새 파일명 문법(QSYNTAX1)의 항목(`*`·`?`·`(a|b)`·`size:`·`dm:`)은 파일명 단에만 적용한다.
+/// 위계·본문 단에는 나머지 낱말만 보낸다. 낱말이 남지 않으면 위계·본문은 찾지 않는다.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContentQuery {
+    /// 위계·본문 색인에 보낼 질의. `None`이면 위계·본문을 찾지 않는다.
+    pub text: Option<String>,
+    /// 문법 항목을 뺐는가.
+    pub dropped: bool,
+}
+
+pub const SYNTAX_NAMES_ONLY: &str = "검색 문법(*·(a|b)·size:·dm:)은 파일명에만 적용했습니다. 위계·본문은 나머지 낱말로 찾았습니다.";
+pub const SYNTAX_NAMES_ONLY_NO_WORDS: &str = "검색 문법(*·(a|b)·size:·dm:)은 파일명에만 적용했습니다. 남은 낱말이 없어 위계·본문은 찾지 않았습니다.";
+/// 퀵몽땅검색 상태 줄용(짧게).
+pub const SYNTAX_NAMES_ONLY_SHORT: &str = "문법 조건은 파일명에만 적용";
+
+impl ContentQuery {
+    pub fn note(&self) -> Option<&'static str> {
+        match (&self.text, self.dropped) {
+            (_, false) => None,
+            (Some(_), true) => Some(SYNTAX_NAMES_ONLY),
+            (None, true) => Some(SYNTAX_NAMES_ONLY_NO_WORDS),
+        }
+    }
+}
+
+/// 따옴표를 남긴 낱말로 나누고, 파일명 문법처럼 `a | b`의 갈래를 한 낱말로 붙인다.
+fn syntax_tokens(group: &str) -> Vec<String> {
+    let group = group.replace(['“', '”'], "\"");
+    let mut merged: Vec<String> = Vec::new();
+    for token in quoted_tokens(&group) {
+        let open_bar = |t: &str| t.matches('"').count() % 2 == 0 && t.ends_with('|');
+        match merged.last_mut() {
+            Some(prev) if open_bar(prev) || token.starts_with('|') => {
+                prev.push(' ');
+                prev.push_str(token);
+            }
+            _ => merged.push(token.to_owned()),
+        }
+    }
+    merged
+}
+
+/// 위계·본문 단에 보낼 질의. 문법 항목이 없는 묶음은 그대로 둔다.
+pub fn content_query(query: &str) -> ContentQuery {
+    use kfind_core::name_syntax::{Item, parse_name_syntax, uses_name_syntax};
+    if !uses_name_syntax(query) {
+        return ContentQuery { text: Some(query.to_owned()), dropped: false };
+    }
+    let mut groups = Vec::new();
+    let mut words_left = true;
+    for group in kfind_core::split_semicolon_groups(query) {
+        let kept: Vec<String> = if uses_name_syntax(&group) {
+            syntax_tokens(&group)
+                .into_iter()
+                .filter(|token| {
+                    parse_name_syntax(token, (2000, 1, 1)).iter().all(|item| matches!(item, Item::Plain(_)))
+                })
+                .collect()
+        } else {
+            vec![group.trim().to_owned()]
+        };
+        let text = kept.join(" ");
+        let syntax = kfind_core::parse_query_syntax(&text);
+        words_left &= !syntax.clean_text.trim().is_empty() || !syntax.phrases.is_empty();
+        groups.push(text);
+    }
+    ContentQuery { text: words_left.then(|| groups.join("; ")), dropped: true }
+}
+
+/// 파일명 단의 폴더·파일 순서: 폴더 [`LEADING_FOLDERS`]개, 파일, 나머지 폴더. `top == 0`은 자르지 않는다.
+pub fn arrange_names(mut folders: Vec<Row>, files: Vec<Row>, top: usize) -> Vec<Row> {
+    let rest = folders.split_off(folders.len().min(LEADING_FOLDERS));
+    folders.extend(files);
+    folders.extend(rest);
+    if top != 0 {
+        folders.truncate(top);
+    }
+    folders
+}
+
+/// 한 페이지의 단별 수: 먼저 단별 몫(20/20/40)을 주고, 짧은 단이 남긴 칸은 파일명 → 위계 → 본문 순서로 채운다.
+fn quotas(available: [usize; 3], limit: usize) -> [usize; 3] {
+    let limit = limit.min(OUTPUT_LIMIT);
+    let mut counts = [0; 3];
+    let mut left = limit;
+    for (i, (_, cap)) in TIERS.into_iter().enumerate() {
+        counts[i] = cap.min(left).min(available[i]);
+        left -= counts[i];
+    }
+    for i in 0..3 {
+        let extra = left.min(available[i] - counts[i]);
+        counts[i] += extra;
+        left -= extra;
+    }
+    counts
+}
+
 /// 연관 검색은 파일명 전용 명령과 원문 문단 backend를 함께 사용한다.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -264,25 +369,77 @@ pub fn fetch_names(
     top: usize,
     folders: bool,
 ) -> Result<Vec<Row>> {
-    let ask = |text: &str| -> Result<Vec<Row>> {
-        if top == 0 {
-            Ok(super::pipe_names_snapshot(pipe, text, sort, false)?.rows)
-        } else {
-            super::pipe_names_limit(pipe, text, sort, top)
+    fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &|t: &str| t.to_owned())
+}
+
+/// SEARCHQ3: `fetch_names`에 질의 넓히기를 더한 것. 서비스에 보낼 글(사용자 질의를 이름 문법으로 바꾼 뒤)의 보통 낱말
+/// 가운데 약어는 늘 `(약어|본딧말)`로 보내고(`synonyms`가 None이면 안 함), 결과가 `FEW_RESULTS`건 미만이고 한자·영문
+/// 혼용 갈래가 있으면 갈래를 넣은 질의를 한 번 더 보내 **새로 나온 것만 뒤에** 붙인다. 옛 서비스가 `(a|b)`를 모르면
+/// 원래 질의로 돌아간다. 약어·갈래가 없는 질의는 `fetch_names`와 같은 요청 하나다.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_names_expanded(
+    pipe: &str,
+    query: &str,
+    dates: Option<(i64, i64)>,
+    folder: Option<&str>,
+    ext: Option<&str>,
+    sort: &str,
+    top: usize,
+    folders: bool,
+    synonyms: Option<&kfind_core::expand::Synonyms>,
+) -> Result<Vec<Row>> {
+    use kfind_core::expand::{FEW_RESULTS, append_new, names_plan, variant_expansions};
+    let abbreviated = |t: &str| names_plan(t, synonyms, false).text;
+    let mut rows = match fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &abbreviated) {
+        Err(e) if synonyms.is_some() && e == kfind_core::name_syntax::OUTDATED_SERVICE => {
+            fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &|t: &str| t.to_owned())?
         }
+        r => r?,
     };
-    let mut rows = Vec::new();
-    if let Some(text) = folder_names_query(query, dates, folder).filter(|_| folders) {
-        rows = ask(&text)?;
-        rows.retain(|row| row.is_dir);
-    }
-    let (text, dates) = names_query(query, dates, folder, ext);
-    rows.extend(ask(&text)?);
-    filter_name_dates(&mut rows, dates);
-    if top != 0 {
-        rows.truncate(top);
+    if rows.len() < FEW_RESULTS && !variant_expansions(query).is_empty() {
+        let widened = |t: &str| {
+            let plan = names_plan(t, synonyms, true);
+            plan.variant_text.unwrap_or(plan.text)
+        };
+        if let Ok(more) = fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &widened) {
+            append_new(&mut rows, more, |r| path_key(&r.path), top);
+        }
     }
     Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_names_with(
+    pipe: &str,
+    query: &str,
+    dates: Option<(i64, i64)>,
+    folder: Option<&str>,
+    ext: Option<&str>,
+    sort: &str,
+    top: usize,
+    folders: bool,
+    widen: &dyn Fn(&str) -> String,
+) -> Result<Vec<Row>> {
+    let ask = |text: &str| -> Result<Vec<Row>> {
+        let text = widen(text);
+        if top == 0 {
+            Ok(super::pipe_names_snapshot(pipe, &text, sort, false)?.rows)
+        } else {
+            super::pipe_names_limit(pipe, &text, sort, top)
+        }
+    };
+    // 폴더·파일 질의는 차례로 묻는다. 파이프 클라이언트는 '모든 인스턴스 사용 중'을 다시 시도하지 않아
+    // 동시에 물으면 실패할 수 있다(UNIFIED3에서 확인).
+    let mut dirs = Vec::new();
+    if let Some(text) = folder_names_query(query, dates, folder).filter(|_| folders) {
+        dirs = ask(&text)?;
+        dirs.retain(|row| row.is_dir);
+    }
+    let (text, dates) = names_query(query, dates, folder, ext);
+    let mut files = ask(&text)?;
+    filter_name_dates(&mut dirs, dates);
+    filter_name_dates(&mut files, dates);
+    Ok(arrange_names(dirs, files, top))
 }
 
 #[derive(Clone, Debug)]
@@ -340,11 +497,14 @@ pub fn merge(batches: &[(ResultKind, Vec<Row>)], limit: usize) -> Vec<Row> {
         }
     }
     let mut seen = HashSet::new();
-    let mut output = Vec::new();
-    for (kind, cap) in TIERS {
-        let mut accepted = 0;
+    // UNIFIED3: 전수 세션과 같은 규칙. 위계 단은 제목·항목 일치만, 페이지 빈칸은 단 순서로 채운다.
+    let mut tiers: [Vec<Row>; 3] = Default::default();
+    for (i, (kind, _)) in TIERS.into_iter().enumerate() {
         for (_, batch) in batches.iter().filter(|(k, _)| *k == kind) {
             for (ordinal, row) in batch.iter().take(MAX_SEARCH_RESULTS).enumerate() {
+                if kind == ResultKind::Hierarchy && row.level >= BODY_LEVEL {
+                    continue;
+                }
                 let key = if row.doc_id != 0 {
                     aliases
                         .get(&row.doc_id)
@@ -355,18 +515,23 @@ pub fn merge(batches: &[(ResultKind, Vec<Row>)], limit: usize) -> Vec<Row> {
                 } else {
                     format!("anonymous:{kind:?}:{ordinal}")
                 };
-                if !seen.insert(key) || accepted >= cap {
+                if !seen.insert(key) || tiers[i].len() >= OUTPUT_LIMIT {
                     continue;
                 }
-                accepted += 1;
                 let mut row = row.clone();
                 row.match_kinds = vec![kind];
-                row.rank = output.len();
-                output.push(row);
+                tiers[i].push(row);
             }
         }
     }
-    output.truncate(limit.min(OUTPUT_LIMIT));
+    let counts = quotas(tiers.each_ref().map(Vec::len), limit);
+    let mut output = Vec::new();
+    for (i, rows) in tiers.into_iter().enumerate() {
+        for mut row in rows.into_iter().take(counts[i]) {
+            row.rank = output.len();
+            output.push(row);
+        }
+    }
     output
 }
 
@@ -549,11 +714,8 @@ impl Session {
         }
         let mut next = cursor;
         let mut rows = Vec::new();
-        let limit = limit.min(OUTPUT_LIMIT);
-        for (i, (_, cap)) in TIERS.into_iter().enumerate() {
-            let count = cap
-                .min(limit - rows.len())
-                .min(self.tiers[i].len() - cursor.0[i]);
+        let counts = quotas(std::array::from_fn(|i| self.tiers[i].len() - cursor.0[i]), limit);
+        for (i, count) in counts.into_iter().enumerate() {
             rows.extend_from_slice(&self.tiers[i][cursor.0[i]..cursor.0[i] + count]);
             next.0[i] += count;
         }
@@ -623,7 +785,14 @@ pub fn collect_with(
         check()?;
         let mut stop = false;
         match fetch(kind, 0) {
-            Ok(answer) => batches.push((kind, answer)),
+            Ok(mut answer) => {
+                // 본문 색인의 위계·본문 질의는 같은 일치 집합을 순서만 달리 준다. 위계 단에는 제목·항목
+                // 문장에서 일치한 문서만 두고, 일반 본문에서만 일치한 문서는 본문 단이 받는다.
+                if kind == ResultKind::Hierarchy {
+                    answer.rows.retain(|row| row.level < BODY_LEVEL);
+                }
+                batches.push((kind, answer))
+            }
             Err(error) => {
                 stop = !(keep_lower_without_names && kind == ResultKind::Names);
                 if kind == ResultKind::Names {
@@ -692,21 +861,27 @@ fn preview(batches: &[(ResultKind, Answer)], limit: usize) -> Answer {
         }
     }
     let mut seen = HashSet::new();
-    let mut rows = Vec::new();
-    for (kind, cap) in TIERS {
-        let mut count = 0;
+    let limit = limit.min(OUTPUT_LIMIT);
+    // 단마다 페이지 상한까지만 복사해 두고, 페이지와 같은 몫으로 자른다.
+    let mut tiers: [Vec<&Row>; 3] = Default::default();
+    for (i, (kind, _)) in TIERS.into_iter().enumerate() {
         for (_, answer) in batches.iter().filter(|(k, _)| *k == kind) {
             for (ordinal, row) in answer.rows.iter().enumerate() {
                 let key = identity(row, &aliases, kind, ordinal);
-                if !seen.insert(key) || count >= cap || rows.len() >= limit.min(OUTPUT_LIMIT) {
-                    continue;
+                if seen.insert(key) && tiers[i].len() < limit {
+                    tiers[i].push(row);
                 }
-                let mut row = row.clone();
-                row.match_kinds = vec![kind];
-                row.rank = count;
-                rows.push(row);
-                count += 1;
             }
+        }
+    }
+    let counts = quotas(tiers.each_ref().map(Vec::len), limit);
+    let mut rows = Vec::new();
+    for (i, (kind, _)) in TIERS.into_iter().enumerate() {
+        for (rank, row) in tiers[i].iter().take(counts[i]).enumerate() {
+            let mut row = (*row).clone();
+            row.match_kinds = vec![kind];
+            row.rank = rank;
+            rows.push(row);
         }
     }
     Answer {

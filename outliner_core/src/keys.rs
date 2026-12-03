@@ -245,16 +245,16 @@ fn settle(doc: &mut Document) {
             *ending = doc.newline.clone();
         }
     }
-    let order: Vec<u64> = doc
+    let order: std::collections::HashMap<u64, usize> = doc
         .sequence
         .iter()
-        .filter_map(|n| match n {
-            LineNode::Block(id) => Some(*id),
+        .enumerate()
+        .filter_map(|(at, n)| match n {
+            LineNode::Block(id) => Some((*id, at)),
             LineNode::Raw(_) => None,
         })
         .collect();
-    doc.blocks
-        .sort_by_key(|b| order.iter().position(|id| *id == b.id));
+    doc.blocks.sort_by_key(|b| order.get(&b.id).copied());
     doc.edited = true;
 }
 

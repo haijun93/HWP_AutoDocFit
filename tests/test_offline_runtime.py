@@ -158,11 +158,43 @@ class OfflineSettingsTests(unittest.TestCase):
             def start(self):
                 started.append(self.target)
                 self.target()
-        with mock.patch.dict(os.environ, {"DOCFIT_OFFLINE": "1"}),                 mock.patch.object(ns["threading"], "Thread", Thread):
+        # GITLABOFF1(2026-12-03): 이 동작은 GitLab 스위치를 켠 경우에만 유지된다(회귀 보존).
+        with mock.patch.dict(os.environ, {"DOCFIT_OFFLINE": "1", "DOCFIT_GITLAB_ENABLED": "1"}),                 mock.patch.object(ns["threading"], "Thread", Thread):
             gui._자동업데이트_확인_시작(fake)
         self.assertEqual(len(started), 1)
         self.assertTrue(calls)
         self.assertTrue(all("gitlab.aigov.go.kr" in url for url in calls), calls)
+
+    def test_offline_update_check_with_gitlab_off_makes_no_network_call(self):
+        # GITLABOFF1(2026-12-03): 기본값(GitLab 꺼짐)의 폐쇄망 모드는 어디에도 접속하지 않고 안내만 한다.
+        ns = runpy.run_path(str(Path(__file__).resolve().parents[1] / "hwp-auto-docfit.py"), run_name="offline_update_off")
+        gui = ns["HwpAutoDocFitGUI"]
+        notices = []
+        fake = mock.Mock(settings_toplevel=None, status_var=mock.Mock(), _알림=lambda *args, **kwargs: notices.append(args))
+        fake.root.after = lambda delay, callback: callback()
+        from docfit_app.update_service import UpdateService
+        calls = []
+        def http_get(url, headers, timeout):
+            calls.append(url)
+            raise OSError("no network in test")
+        service = UpdateService(ns["APP_VERSION"], offline=np_.offline_mode, http_get=http_get)
+        fake._업데이트_서비스.return_value = service
+        class Thread:
+            def __init__(self, target=None, **kwargs):
+                self.target = target
+            def start(self):
+                self.target()
+        os.environ.pop("DOCFIT_GITLAB_ENABLED", None)
+        with mock.patch.dict(os.environ, {"DOCFIT_OFFLINE": "1"}),                 mock.patch.object(ns["threading"], "Thread", Thread):
+            gui._자동업데이트_확인_시작(fake)
+            gui._자동업데이트_확인_시작(fake, 수동=True)
+        self.assertEqual([], calls)
+        state = service.state()
+        self.assertEqual("offline", state["step"])
+        self.assertEqual("폐쇄망 모드에서는 자동 업데이트를 쓰지 않아요. 설치 파일을 직접 받아 설치해 주세요.", state["message"])
+        # 수동 확인은 오류 창이 아니라 안내(showinfo)로 한 번만 보여 준다.
+        self.assertEqual(1, len(notices))
+        self.assertIs(ns["messagebox"].showinfo, notices[0][0])
 
 if __name__ == "__main__":
     unittest.main()

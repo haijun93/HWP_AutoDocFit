@@ -87,6 +87,8 @@ pub struct Settings {
     pub allow_system_folders: bool,
     /// SEMI1: literal paragraph groups; off preserves the existing quick-search path.
     pub related_queries: bool,
+    /// SEARCHQ3: 약어를 입력하면 본딧말도 함께 찾는다(기본 켬). 사용자 약어는 `abbreviations.tsv`.
+    pub abbreviations: bool,
 }
 
 impl Default for Settings {
@@ -117,6 +119,7 @@ impl Default for Settings {
             skip_cloud_network: true,
             allow_system_folders: false,
             related_queries: false,
+            abbreviations: true,
         }
     }
 }

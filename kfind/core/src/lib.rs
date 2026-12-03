@@ -9,6 +9,7 @@
 //!
 //! 규칙·형식 설명: `docs/KC1_KFIND_CORE_2026-11-12.md`.
 mod docmap;
+pub mod expand;
 mod fold;
 mod fold_table;
 mod index;
@@ -24,11 +25,11 @@ mod writer;
 
 pub use docmap::{DateCount, DateInterval, DocumentMeta, FolderCount, SearchScope, SentenceRole, normalize_date, unix_to_ymd};
 pub use fold::{FOLD_RULE_VERSION, UNICODE_VERSION, fold, fold_into, nfc, tokens};
-pub use index::{DocHit, Index, Order, Ranking, SearchCounts, SearchOptions, SearchResult, SentenceMatch, SentenceRef};
+pub use index::{DocHit, FolderOverview, Index, Order, Ranking, SearchCounts, SearchOptions, SearchResult, SentenceMatch, SentenceRef};
 pub use qcache::{QueryCacheOptions, QueryCacheStats};
 pub use query::{
     MIN_WORD_CHARS, ParsedQuery, QuerySyntax, QueryWord, SplitMode, parse_date_term, parse_ext_term,
-    parse_groups, parse_query, parse_query_syntax, split_semicolon_groups, stem_suffixes,
+    parse_groups, parse_query, parse_query_syntax, split_semicolon_groups, stem_suffixes, strip_particle,
 };
 pub mod name_syntax;
 pub use segment::FORMAT_VERSION;

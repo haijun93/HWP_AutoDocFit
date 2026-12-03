@@ -262,12 +262,17 @@ pub fn serialize(document: &Document) -> String {
     if !document.edited {
         return document.original.clone();
     }
-    let mut markdown = String::new();
+    // 큰 문서에서도 선형 시간: 줄마다 블록 배열을 훑지 않는다.
+    let mut by_id = std::collections::HashMap::with_capacity(document.blocks.len());
+    for block in &document.blocks {
+        by_id.entry(block.id).or_insert(block);
+    }
+    let mut markdown = String::with_capacity(document.original.len() + 64);
     for (index, node) in document.sequence.iter().enumerate() {
         match node {
             LineNode::Raw(raw) => markdown.push_str(raw),
             LineNode::Block(id) => {
-                if let Some(block) = document.blocks.iter().find(|block| block.id == *id) {
+                if let Some(block) = by_id.get(id) {
                     markdown.push_str(&format_block(block, &document.newline));
                 }
             }

@@ -134,3 +134,27 @@ fn many_folders_keep_a_single_row_and_the_selected_long_label_is_bounded() {
     assert!(m.folders.iter().all(|r| r.top == m.folders[0].top));
     assert!(m.bands.summary.bottom < 400);
 }
+
+/// QMSUI3: 긴 관련어 칩이 여러 줄이고 옵션 팝업까지 열린 작은 창(520x360 논리, 상태줄 제외 336)에서도
+/// 요약 줄([복사]·[CSV]·접기 단추)이 상태줄 밑으로 밀려 잘리지 않는다. 넘치면 관련어 칩을 첫 줄만 보인다.
+#[test]
+fn summary_band_stays_above_status_bar_in_short_window_with_many_related_chips() {
+    for scale in [100, 125, 150] {
+        let s = |v: i32| v * scale / 100;
+        let long = "아주 긴 한글 검색어와 공사 계약 안전관리계획 ".repeat(4);
+        let related: Vec<String> = (1..=4).map(|i| format!("{i}. {i}번 {long}")).collect();
+        let folders = vec!["폴더:".to_string(), "전체".into(), "긴 폴더".into()];
+        let available = s(360 - 24);
+        let m = measured_quick_search_layout(scale, s(520), available, s(12), s(20), &related, &folders, true, false,
+            |t| t.chars().map(|c| if c.is_ascii() { 7 } else { 13 }).sum::<i32>() * scale / 100);
+        let b = m.bands;
+        assert!(b.summary.bottom <= available && b.summary.bottom - b.summary.top >= s(28), "{scale}: {:?}", (b.summary.top, b.summary.bottom, available));
+        assert!(!m.related.is_empty() && m.related.iter().all(|r| r.top == m.related[0].top), "관련어 칩은 첫 줄만");
+        assert!(b.related.bottom <= b.options.top);
+    }
+    // 충분히 큰 창에서는 칩을 줄이지 않는다.
+    let related: Vec<String> = (1..=4).map(|i| format!("{i}. 공사 계약 안전관리계획 {i}")).collect();
+    let m = measured_quick_search_layout(100, 520, 2000, 12, 20, &related, &[], false, false, |t| t.chars().count() as i32 * 13);
+    assert_eq!(m.related.len(), 4);
+    assert!(m.related.iter().any(|r| r.top != m.related[0].top));
+}

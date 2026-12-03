@@ -67,7 +67,8 @@ class ServiceTest(unittest.TestCase):
         exe.parent.mkdir(exist_ok=True)
         service = UpdateService('1.80.5', folder=self.temp.name, executable=exe, frozen=True,
                                 offline=lambda: False, http_get=network)
-        env = {'DOCFIT_VERIFY_UPDATE_SIGNATURE': flag}
+        # 서명된 latest.json 경로는 GitLab 에만 있으므로 스위치를 켠 상태로 시험한다(GITLABOFF1).
+        env = {'DOCFIT_VERIFY_UPDATE_SIGNATURE': flag, 'DOCFIT_GITLAB_ENABLED': '1'}
         with patch.dict(os.environ, env), patch.object(sig, 'UPDATE_PUBLIC_KEY_B64', pub or tool.public_b64(self.key)):
             service._refresh()
         return service.state()
@@ -100,6 +101,19 @@ class ServiceTest(unittest.TestCase):
             return io.BytesIO(json.dumps(data).encode()) if 'latest.json' in url else inner(url, headers, timeout)
         state = self.check(call)
         self.assertEqual(state['step'], 'failed')
+
+    def test_gitlab_off_signature_on_refuses_unsigned_github(self):
+        exe = Path(self.temp.name) / 'app' / 'HWP_AutoDocFit.exe'
+        exe.parent.mkdir(exist_ok=True)
+        n = Network(gitlab='1.80.6', github='1.80.9')
+        service = UpdateService('1.80.5', folder=self.temp.name, executable=exe, frozen=True,
+                                offline=lambda: False, http_get=n)
+        with patch.dict(os.environ, {'DOCFIT_VERIFY_UPDATE_SIGNATURE': '1', 'DOCFIT_GITLAB_ENABLED': '0'}), \
+                patch.object(sig, 'UPDATE_PUBLIC_KEY_B64', tool.public_b64(self.key)):
+            service._refresh()
+        self.assertEqual('failed', service.state()['step'])
+        self.assertIn('서명', service.state()['message'])
+        self.assertFalse(any('gitlab' in url for url, _ in n.calls), n.calls)
 
     def test_flag_off_keeps_old_behavior(self):
         state = self.check(self.net(manifest()), flag='0')

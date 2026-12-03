@@ -316,6 +316,20 @@ pub fn format_korean_datetime(ymd: i64) -> Option<String> {
     Some(format!("{y:04}. {m:02}. {d:02}. 오전 12:00"))
 }
 
+/// 결과 행의 수정 시각 글자. `Row::date`는 본문·위계 색인이면 날짜(YYYYMMDD, 날짜까지만 앎),
+/// 파일명 색인이면 FILETIME(시각까지 앎)이다. 날짜만 아는 것에는 가짜 시각을 붙이지 않는다.
+pub fn modified_label(date: i64) -> Option<String> {
+    if (1_000_01_01..=9999_12_31).contains(&date) {
+        let (y, m, d) = (date / 10000, (date / 100) % 100, date % 100);
+        format_korean_datetime(date)?;
+        return Some(format!("{y:04}-{m:02}-{d:02}"));
+    }
+    if date >= 100_000_000_000_000 {
+        return format_filetime(date);
+    }
+    None
+}
+
 pub fn extension_label(name: &str) -> &'static str {
     match Path::new(name)
         .extension()
@@ -406,6 +420,9 @@ pub fn query_for_match_mode(query: &str, mode: crate::tm_state::MatchMode) -> St
 
 pub struct Backend {
     related_queries: bool,
+    /// SEARCHQ3: 약어 찾기표(None이면 약어를 넓히지 않음)와 한자·영문 혼용 갈래 사용 여부.
+    synonyms: Option<std::sync::Arc<kfind_core::expand::Synonyms>>,
+    variants: bool,
     root: PathBuf,
     index: Index,
     table_stamp: Option<(u64, Option<std::time::SystemTime>)>,
@@ -518,6 +535,8 @@ impl Backend {
         })?;
         Ok(Self {
             related_queries: false,
+            synonyms: None,
+            variants: false,
             root: root.to_owned(),
             index,
             table_stamp: None,
@@ -537,6 +556,13 @@ impl Backend {
     pub fn with_related_queries(mut self, enabled: bool) -> Self {
         self.related_queries = enabled;
         self
+    }
+
+    /// SEARCHQ3: 본문 검색 넓히기. `synonyms`가 있으면 약어의 본딧말(또는 그 반대)로도 찾아 새 문서를 뒤에 붙이고,
+    /// 결과가 `FEW_RESULTS`건 미만이면 한자·영문 혼용 갈래로도 찾는다. 이것을 부르지 않은 Backend는 예전과 같다.
+    pub fn set_expansion(&mut self, synonyms: Option<std::sync::Arc<kfind_core::expand::Synonyms>>) {
+        self.synonyms = synonyms;
+        self.variants = true;
     }
 
     /// 시작할 때 한 번: 문서 표 읽기, 문단 표 열기, 질의 한 번으로 매핑 쪽을 데운다(창 표시 경로에서 무거운 일 0).
@@ -615,6 +641,11 @@ impl Backend {
     }
 
     /// SEMI3: 빈 검색어 첫 화면 주제 1~10위.
+    /// 색인 전체 문서 수와 문서가 직접 든 폴더별 문서 수(사이드바·상태줄).
+    pub fn folder_overview(&self) -> Option<kfind_core::FolderOverview> {
+        self.index.folder_overview().ok()
+    }
+
     pub fn top_topics(&self, limit: usize) -> Vec<kfind_core::TopicItem> {
         self.index.top_topics(limit)
     }
@@ -730,6 +761,43 @@ impl Backend {
         if self.related_queries {
             return self.search_related(query, date_range, folder, ext, top, cancel, skip_cloud_network);
         }
+        let mut answer = self.search_once(query, hierarchy, date_range, folder, ext, match_mode, top, cancel.clone(),
+            skip_cloud_network)?;
+        if self.synonyms.is_none() && !self.variants {
+            return Ok(answer);
+        }
+        // 원래 결과가 상한을 채웠으면(잘렸으면) 새 문서인지 가릴 수 없어 붙이지 않는다.
+        let plan = kfind_core::expand::body_plan(query.trim(), self.synonyms.as_deref(), self.variants);
+        let mut texts: Vec<&String> = plan.extra.iter().collect();
+        if answer.rows.len() < kfind_core::expand::FEW_RESULTS {
+            texts.extend(plan.variant_texts.iter());
+        }
+        for text in texts {
+            if top != 0 && answer.rows.len() >= top {
+                break;
+            }
+            let more = self.search_once(text, hierarchy, date_range, folder, ext, match_mode, top, cancel.clone(),
+                skip_cloud_network)?;
+            if kfind_core::expand::append_new(&mut answer.rows, more.rows, |r| r.doc_id, top) > 0 {
+                for t in more.terms {
+                    if !answer.terms.contains(&t) {
+                        answer.terms.push(t);
+                    }
+                }
+            }
+        }
+        for (i, r) in answer.rows.iter_mut().enumerate() {
+            r.rank = i;
+        }
+        Ok(answer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_once(
+        &mut self, query: &str, hierarchy: bool, date_range: Option<(i64, i64)>,
+        folder: Option<&str>, ext: Option<&str>, match_mode: crate::tm_state::MatchMode,
+        top: usize, cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>, skip_cloud_network: bool,
+    ) -> Result<Answer> {
         self.index.reload().map_err(|e| e.to_string())?;
         let query = query.trim();
         if query.is_empty() {
@@ -1185,6 +1253,51 @@ pub fn pipe_names_limit(name: &str, query: &str, sort: &str, limit: usize) -> Re
     Ok(rows)
 }
 
+/// SEARCHQ3: 파일명 탭 질의에 약어(늘)·한자영문 혼용(결과가 적을 때) 넓히기를 더한다. 옛 서비스가 `(a|b)` 문법을
+/// 모르면 원래 질의로 돌아간다. 혼용 갈래로 더 찾은 것은 원래 결과 뒤에만 붙는다.
+pub fn pipe_names_limit_expanded(
+    name: &str,
+    query: &str,
+    sort: &str,
+    limit: usize,
+    synonyms: Option<&kfind_core::expand::Synonyms>,
+) -> Result<Vec<Row>> {
+    use kfind_core::expand::{FEW_RESULTS, append_new, names_plan};
+    let plan = names_plan(query, synonyms, true);
+    let mut rows = match pipe_names_limit(name, &plan.text, sort, limit) {
+        Err(e) if plan.text != query && e == kfind_core::name_syntax::OUTDATED_SERVICE => {
+            return pipe_names_limit(name, query, sort, limit);
+        }
+        r => r?,
+    };
+    if rows.len() < FEW_RESULTS {
+        if let Some(text) = &plan.variant_text {
+            if let Ok(more) = pipe_names_limit(name, text, sort, limit) {
+                append_new(&mut rows, more, |r| unified::path_key(&r.path), limit);
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// SEARCHQ3: 0건 질의의 오타 제안(고친 질의 글, 최대 `limit`개). 옛 서비스는 명령을 몰라 오류를 돌려준다.
+pub fn pipe_names_suggest(name: &str, query: &str, limit: usize) -> Result<Vec<String>> {
+    check_name_syntax(query)?;
+    let bytes = pipe_call_with_timeout(
+        name,
+        &json!({"command":"names_suggest","id":1,"text":query,"limit":limit.clamp(1, 3)}),
+        PIPE_LIGHT_TIMEOUT,
+    )?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if value["ok"] != true {
+        return Err(value["error"].as_str().unwrap_or("색인 서비스 오류").to_owned());
+    }
+    Ok(value["result"]["suggestions"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|s| s["text"].as_str().map(str::to_owned)).take(3).collect())
+        .unwrap_or_default())
+}
+
 pub fn pipe_names_related(name: &str, query: &str, limit: usize) -> Result<Answer> {
     check_related_syntax(query)?;
     let groups=kfind_core::related_query::parse_related_query(query)?;
@@ -1222,8 +1335,15 @@ pub fn pipe_names_snapshot(name: &str, query: &str, sort: &str, related: bool) -
     let bytes = pipe_call_with_timeout(name,
         &json!({"command":"names_snapshot","id":1,"text":query,"sort":sort,"related":related}),
         PIPE_SEARCH_TIMEOUT)?;
-    decode_names_snapshot(&bytes, query, related)
+    decode_names_snapshot(&bytes, query, related).map_err(|e| {
+        // UNIFIED3: 옛 서비스는 모르는 명령을 `bad request: unknown variant ...`로 답한다. 날 오류 대신 안내한다.
+        if e.contains("unknown variant") && e.contains("names_snapshot") { OLD_SERVICE_NO_SNAPSHOT.to_owned() } else { e }
+    })
 }
+
+/// 전수 조회 명령(`names_snapshot`, UNIFIED2)이 없는 옛 색인 서비스.
+pub const OLD_SERVICE_NO_SNAPSHOT: &str =
+    "색인 서비스가 예전 버전이라 통합 검색에 필요한 파일명 전체 조회를 하지 못합니다. 설정에서 색인 서비스를 새 버전으로 다시 설치해 주세요.";
 
 pub fn decode_names_snapshot(bytes: &[u8], query: &str, related: bool) -> Result<Answer> {
     let mut rows = decode_names(bytes)?;

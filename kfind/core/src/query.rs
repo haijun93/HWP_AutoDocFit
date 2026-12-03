@@ -584,6 +584,44 @@ pub fn stem_suffixes() -> &'static [&'static str] {
     LIST.get_or_init(|| STEM_SUFFIXES_TXT.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).collect())
 }
 
+/// 조사 대체 검색(SEARCHQ1)에서 떼는 조사. 긴 것부터 본다. `받침`: Some(true)는 앞 음절에 받침이 있어야,
+/// Some(false)는 없어야(ㄹ 받침 뒤 `로`는 허용) 떼고, None은 가리지 않는다.
+const PARTICLES: &[(&str, Option<bool>)] = &[
+    ("에서는", None), ("에서도", None), ("에게서", None), ("으로는", Some(true)), ("으로서", Some(true)),
+    ("으로써", Some(true)), ("에서", None), ("에게", None), ("한테", None), ("으로", Some(true)), ("로는", Some(false)),
+    ("에는", None), ("에도", None), ("까지", None), ("부터", None), ("보다", None), ("처럼", None), ("마다", None),
+    ("이나", Some(true)), ("과의", Some(true)), ("와의", Some(false)), ("만을", None),
+    ("을", Some(true)), ("를", Some(false)), ("이", Some(true)), ("가", Some(false)), ("은", Some(true)),
+    ("는", Some(false)), ("과", Some(true)), ("와", Some(false)), ("로", Some(false)), ("의", None), ("에", None),
+    ("도", None), ("만", None),
+];
+
+/// 낱말(비교형) 끝의 조사를 뗀 줄기. 줄기가 2글자 이상이고 끝이 완성형 한글이며 받침 규칙(을/를 등)에 맞을 때만.
+/// 검색어가 아무 데도 맞지 않을 때 다시 찾는 데 쓴다(본문 `Index`, 파일명 `kfind-names`).
+pub fn strip_particle(word: &str) -> Option<&str> {
+    for &(p, batchim) in PARTICLES {
+        let Some(stem) = word.strip_suffix(p) else { continue };
+        if stem.chars().count() < MIN_WORD_CHARS {
+            continue;
+        }
+        let last = stem.chars().next_back()?;
+        if !('\u{ac00}'..='\u{d7a3}').contains(&last) {
+            continue;
+        }
+        let jong = (last as u32 - 0xAC00) % 28;
+        let ok = match batchim {
+            None => true,
+            Some(true) => jong != 0,
+            // 받침 없음, 또는 `로` 계열 앞의 ㄹ 받침(8).
+            Some(false) => jong == 0 || (p.starts_with('로') && jong == 8),
+        };
+        if ok {
+            return Some(stem);
+        }
+    }
+    None
+}
+
 /// 색인 낱말 방식의 낱말 판정: 어절 그대로이거나, 어절에서 조사·어미 꼬리를 뗀 줄기.
 pub(crate) fn is_word_or_stem(p: &str, mut is_word: impl FnMut(&str) -> bool) -> bool {
     if is_word(p) {

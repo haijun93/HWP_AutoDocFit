@@ -85,6 +85,8 @@ pub struct Collected {
     /// 페이지 발췌에 쓰는 본문 색인(본문 조회까지 갔을 때만).
     pub backend: Option<Backend>,
     pub coverage: Option<NameCoverage>,
+    /// UNIFIED3: 문법 항목을 파일명 단에만 적용했다는 안내.
+    pub syntax_note: Option<&'static str>,
 }
 
 /// 0건·검색 못 함·색인 준비 중 안내는 QMSBUG1(`notice`)의 문구를 그대로 쓴다.
@@ -131,6 +133,8 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
     let mut backend: Option<Backend> = None;
     let coverage = std::cell::RefCell::new(None::<NameCoverage>);
     let ext = (!request.extensions.is_empty()).then(|| request.extensions.join(","));
+    // UNIFIED3: 파일명 문법 항목은 위계·본문 단에 낱말로 보내지 않는다.
+    let content = unified::content_query(&request.query);
     let session = unified::collect_with(request.limit, cancel, true, |kind, top| {
         let mut answer = Answer::default();
         // 빈 조사 폴더를 전체 드라이브 검색으로 확대하지 않는다.
@@ -166,6 +170,7 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
                 answer.groups = part.groups;
             }
         } else {
+            let Some(text) = content.text.as_deref() else { return Ok(answer) };
             if backend.is_none() {
                 let root = request.index_root.clone().map(Ok).unwrap_or_else(crate::paths::default_index)?;
                 let paragraphs = request.paragraphs.clone().or_else(crate::paragraphs::default_path);
@@ -175,7 +180,7 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
             }
             // 본문 색인의 폴더 조건은 하위 폴더를 포함하지 않고, 확장자 조건은 색인 메타가 있어야 맞는다.
             // 둘 다 넘기지 않고 아래에서 경로로 거른다.
-            answer = backend.as_mut().unwrap().search_snapshot(&request.query, kind == ResultKind::Hierarchy,
+            answer = backend.as_mut().unwrap().search_snapshot(text, kind == ResultKind::Hierarchy,
                 request.dates, None, None, mode, Some(cancel.clone()), true)?;
         }
         // 중첩 조사 폴더도 하나의 원천 문서로 취급한다.
@@ -204,9 +209,9 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
         publish(json!({"event":"part", "generation":request.generation,
             "completed":unified::label(snapshot.completed), "final_part":snapshot.final_part,
             "answer":answer_json(&snapshot.answer), "errors":snapshot.errors,
-            "notice":note, "summary":summary}));
+            "notice":note, "summary":summary, "syntax_note":content.note()}));
     })?;
-    Ok(Collected { session, backend, coverage: coverage.into_inner() })
+    Ok(Collected { session, backend, coverage: coverage.into_inner(), syntax_note: content.note() })
 }
 
 pub fn answer_json(answer: &Answer) -> Value {
@@ -253,7 +258,8 @@ impl Pages {
         Ok(json!({"event":"page", "generation":self.generation,
             "cursor":cursor, "next_cursor":next, "totals":page.totals,
             "incomplete":session.state == SessionState::Incomplete, "errors":session.errors,
-            "answer":answer_json(&page.answer), "notice":note, "summary":summary}))
+            "answer":answer_json(&page.answer), "notice":note, "summary":summary,
+            "syntax_note":self.collected.syntax_note}))
     }
 }
 

@@ -153,6 +153,11 @@ pub fn notice(f: Facts) -> Option<Notice> {
     say("검색 결과가 없습니다", detail)
 }
 
+/// SEARCHQ3: 0건 안내 아래 오타 제안 줄의 머리말.
+pub fn suggestion_title() -> &'static str {
+    "이것을 찾으셨나요?"
+}
+
 /// 요약 줄. 검색하지 못한 상태를 "0개 · 0.00초"로 적지 않는다.
 pub fn summary(f: Facts, elapsed_secs: Option<f64>) -> String {
     if searched(f.phase) && f.found == 0 {

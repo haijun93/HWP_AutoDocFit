@@ -39,7 +39,6 @@ use windows_sys::Win32::{
 };
 
 const READY: u32 = WM_APP + 21;
-const QUICK_SEARCH_EMPTY_HINT: &str = "↑↓ 선택 · Enter 열기 · Ctrl+D 즐겨찾기";
 const WARMED: u32 = WM_APP + 22;
 /// 통합 검색의 빈 중간 화면만 한 번 미룬다. 결과 도착·숨김 때 해제한다.
 const LOADING_PAINT_TIMER: usize = 1;
@@ -100,8 +99,12 @@ enum Reply {
     Search(u64, Tab, Result<Answer, String>, Instant, WorkTimes),
     Snippets(u64, Vec<(usize, Row)>),
     TopTopics(Vec<String>),
+    /// 색인 개요: 전체 문서 수와 문서가 든 폴더별 문서 수(QMSUI3).
+    Overview(u64, Vec<(String, u32)>),
     /// 파일명 0건일 때 확인한 검색 범위.
     Coverage(u64, ktm::notice::NameCoverage),
+    /// SEARCHQ3: 파일명 0건일 때 서비스가 계산한 오타 제안(고친 검색어).
+    Suggest(u64, Vec<String>),
 }
 
 struct Ui {
@@ -122,6 +125,11 @@ struct Ui {
     within_edit: HWND,
     days_edit: HWND,
     within_open: bool,
+    /// '직접 일수' 입력칸을 띄웠는가.
+    days_open: bool,
+    /// 색인 전체 문서 수와 문서가 든 폴더별 문서 수(색인 개요를 받았을 때만).
+    index_docs: Option<u64>,
+    index_folders: Option<Vec<(String, u32)>>,
     font: HFONT,
     font_bold: HFONT,
     small: HFONT,
@@ -142,6 +150,9 @@ struct Ui {
     first_input_paint: Option<Instant>,
     last_input_paint_ms: Option<f64>,
     unified_paint: Option<(Instant, bool)>,
+    /// 마지막으로 그린 옵션 줄의 아래 끝. 연관 검색어 칩 줄이 늘거나 줄어 옵션 줄이 움직였으면
+    /// 결과 영역만 다시 그리지 않고 창 전체를 그린다(UNIFIED3).
+    painted_options_bottom: i32,
     unified_names_painted: bool,
     loading_painted: bool,
     loading_timer_fires: usize,
@@ -151,6 +162,10 @@ struct Ui {
     /// 이번 검색의 소요 시간. `timing`은 첫 그림 뒤 비우므로 요약 줄은 이 값을 쓴다.
     elapsed_secs: Option<f64>,
     coverage: Option<ktm::notice::NameCoverage>,
+    /// SEARCHQ3: '이것을 찾으셨나요?' 제안과 그린 자리(누르기 확인용).
+    suggestions: Vec<String>,
+    /// SEARCHQ3: 사용자 약어 목록(설정 폴더의 abbreviations.tsv).
+    user_abbreviations: ktm::abbrev::UserList,
     /// 받은 결과가 설정(제외 폴더·하위 폴더)에서 모두 빠졌다.
     hidden_by_settings: bool,
     hotkey: String,
@@ -178,6 +193,8 @@ struct Ui {
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
+    /// SEARCHQ3: 마지막으로 그린 '이것을 찾으셨나요?' 제안 자리와 글(누르기 확인용).
+    static SUGGESTION_RECTS: RefCell<Vec<(RECT, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 pub fn wide(s: &str) -> Vec<u16> {
@@ -255,6 +272,77 @@ fn folder_chips(u: &Ui) -> Vec<(String, Option<String>)> {
     }
     labels.extend(u.state.folder_counts.iter().map(|(f, c)| (format!("{f}({c})"), Some(f.clone()))));
     labels
+}
+
+/// 상태줄 오른쪽 '전체 문서·폴더' 값. 폴더 수를 모르면(파이프 서비스) 문서 수만 아는 것으로 보지 않고 숨긴다.
+fn index_totals(u: &Ui) -> Option<(u64, usize)> {
+    Some((u.index_docs?, u.index_folders.as_ref()?.len()))
+}
+
+/// '결과 내' 제목·입력칸 사각형(그리기와 자식 창 배치가 같은 값을 쓴다).
+fn within_layout(h: HWND, u: &Ui, span: (i32, i32), top: i32, height: i32) -> (RECT, RECT) {
+    unsafe {
+        let dc = GetDC(h);
+        let old = SelectObject(dc, u.small);
+        let prefix_w = frame::text_width(dc, WITHIN_PREFIX);
+        SelectObject(dc, old);
+        ReleaseDC(h, dc);
+        ktm::layout::within_rects(span, top, height, prefix_w, scale_u(h, 100, u))
+    }
+}
+
+const WITHIN_PREFIX: &str = "결과 내:";
+
+fn today_ymd() -> i64 {
+    let (y, m, d) = ktm::backend::current_kst_ymd();
+    (y * 10000 + m * 100 + d) as i64
+}
+
+/// 기간 칩·기간 메뉴 i번(0=없음 … 6=1년, 7=직접 일수)을 고른다.
+unsafe fn choose_period(h: HWND, i: usize) {
+    unsafe {
+        if let Some(days) = tm_state::DATE_RANGE_CHOICES.get(i).copied() {
+            edit(|u| u.days_open = false);
+            event(h, Event::SetPeriodDays { days, today: today_ymd() });
+        } else {
+            let (ed, current) = with(|u| (u.days_edit, u.state.options.days.filter(|d| *d > 0)));
+            edit(|u| u.days_open = true);
+            layout(h);
+            SetWindowTextW(ed, wide(&current.map(|d| d.to_string()).unwrap_or_default()).as_ptr());
+            SendMessageW(ed, 0x00B1, 0, -1); // EM_SETSEL: 전체 선택
+            SetFocus(ed);
+        }
+        layout(h);
+        InvalidateRect(h, null(), 0);
+    }
+}
+
+/// 사이드바 '인덱싱된 폴더': 색인 개요(폴더별 문서 수)가 있으면 그것, 없으면 이번 결과의 폴더 수.
+/// (표시 이름, 필터에 쓸 경로, 문서 수)
+fn sidebar_folders(u: &Ui) -> Vec<(String, String, u32)> {
+    match &u.index_folders {
+        Some(folders) => folders.iter().take(8).map(|(path, count)| {
+            let full = path.replace('/', "\\");
+            let name = full.rsplit('\\').find(|s| !s.is_empty()).unwrap_or(&full).to_string();
+            (name, full, *count)
+        }).collect(),
+        None => u.state.folder_counts.iter().map(|(f, c)| (f.clone(), f.clone(), *c)).collect(),
+    }
+}
+
+/// 그리기와 클릭 판정이 함께 쓰는 사이드바 줄 목록.
+fn sidebar_model(u: &Ui) -> Vec<ktm::layout::SidebarRow> {
+    let folders: Vec<(String, u32)> = sidebar_folders(u).into_iter().map(|(name, _, c)| (name, c)).collect();
+    let drives: Vec<String> = local_drives().iter().map(|d| d.display().to_string()).collect();
+    let presets: Vec<String> = u.smart_presets.iter().map(|p| p.name.clone()).collect();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let history: Vec<String> = u.state.history_entries().iter().map(|e| {
+        let relative = u.state.recent_queries.iter().position(|q| q == &e.query)
+            .map(|i| u.recent_query_times.get(i).map(|t| ktm::settings::relative_time_label(now, *t)).unwrap_or_else(|| "이전".into()))
+            .unwrap_or_else(|| "즐겨찾기".into());
+        format!("{} {}  ·  {relative}", if e.is_favorite { "★" } else { "🕒" }, if e.name.is_empty() { &e.query } else { &e.name })
+    }).collect();
+    ktm::layout::sidebar_rows(&folders, &drives, &presets, &history)
 }
 
 fn quick_controls(h: HWND, u: &Ui) -> MeasuredQuickLayout {
@@ -379,8 +467,10 @@ fn edit_text(ed: HWND, capacity: usize) -> String {
 
 fn event(h: HWND, e: Event) {
     let user_input = matches!(e, Event::Input(_));
+    // UNIFIED3: 통합 검색의 결과 도착은 결과 영역만 다시 그린다(머리글·검색칸·옵션 줄은 그대로).
+    let results_only = matches!(e, Event::SearchPartFinished { .. });
     let need_body_snippets = matches!(&e, Event::SetExcludeFilename(true));
-    let record_recent_search = matches!(&e, Event::Submit | Event::ApplyHistory(_));
+    let record_recent_search = matches!(&e, Event::Submit | Event::ApplyHistory(_) | Event::ApplySuggestion(_));
     let (effects, query_changed, within_changed, history_changed) = edit(|u| {
         let previous_generation = u.state.generation;
         let prev_query = u.state.query.clone();
@@ -394,6 +484,8 @@ fn event(h: HWND, e: Event) {
             u.cancel.store(true, Ordering::Relaxed);
             u.elapsed_secs = None;
             u.coverage = None;
+            u.suggestions.clear();
+            SUGGESTION_RECTS.with(|r| r.borrow_mut().clear());
             u.hidden_by_settings = false;
             u.status_text.clear();
             result_actions::clear(u);
@@ -589,8 +681,30 @@ fn event(h: HWND, e: Event) {
             if SetTimer(h, LOADING_PAINT_TIMER, 10, None) == 0 { InvalidateRect(h, null(), 0); }
         } else {
             KillTimer(h, LOADING_PAINT_TIMER);
-            InvalidateRect(h, null(), 0);
+            if results_only && with(|u| u.settings.unified_search) {
+                let area = results_area(h);
+                InvalidateRect(h, &area, 0);
+            } else {
+                InvalidateRect(h, null(), 0);
+            }
         }
+    }
+}
+
+/// 검색 결과가 바꾸는 곳: 연관 검색어 칩(입력에 따라 바뀜, 없으면 옵션 줄 아래)부터 창 아래까지.
+/// 머리글·검색칸 테두리·옵션 줄은 결과와 무관하다.
+fn results_area(h: HWND) -> RECT {
+    unsafe {
+        let mut area: RECT = std::mem::zeroed();
+        GetClientRect(h, &mut area);
+        let (bands, painted) = with(|u| (quick_controls(h, u).bands, u.painted_options_bottom));
+        // 옵션 줄이 움직였으면(연관 검색어 칩 줄 변화) 위쪽도 다시 그린다.
+        if bands.options.bottom != painted {
+            return area;
+        }
+        let top = if bands.related.bottom > bands.related.top { bands.related.top } else { bands.options.bottom };
+        area.top = top.clamp(0, area.bottom);
+        area
     }
 }
 
@@ -873,6 +987,13 @@ fn key(h: HWND, key: usize) -> bool {
                 let n = (key as u16 - 0x31) as usize;
                 let top = with(|u| u.top);
                 let total = with(|u| u.rows.len());
+                // SEARCHQ3: 결과가 없고 제안이 보이면 Alt+1~3이 그 제안을 고른다.
+                let shown = SUGGESTION_RECTS.with(|r| r.borrow().get(n).map(|(_, s)| s.clone()));
+                if let (0, Some(s)) = (total, shown) {
+                    event(h, Event::ApplySuggestion(s));
+                    InvalidateRect(h, null(), 0);
+                    return true;
+                }
                 if top + n < total {
                     edit(|u| u.marks.reset());
                     event(h, Event::Select(top + n));
@@ -935,6 +1056,10 @@ unsafe fn create_fonts(h: HWND) {
             olds
         });
         SendMessageW(ed, WM_SETFONT, font as usize, 1);
+        // 결과 내 검색칸·직접 일수 칸도 옵션 줄과 같은 작은 글꼴(예전에는 시스템 기본 글꼴이라 칩과 어긋났다).
+        for child in with(|u| [u.within_edit, u.days_edit]) {
+            SendMessageW(child, WM_SETFONT, with(|u| u.small) as usize, 1);
+        }
         for f in [old_f, old_fb, old_s, old_sb, old_t, old_g, old_gb] {
             if !f.is_null() {
                 DeleteObject(f);
@@ -987,14 +1112,19 @@ unsafe fn layout(h: HWND) {
         let spans = option_spans(pad + side_w, r.right - pad);
         let controls = with(|u| quick_controls(h, u));
         let option_top = controls.bands.options.top;
-        let within = spans[5];
         let within_hwnd = with(|u| u.within_edit);
+        // 닫힌 칸은 숨기므로 글자 폭을 잴 필요가 없다(입력마다 부르는 배치 비용을 늘리지 않는다).
+        let within = if with(|u| u.within_open) {
+            with(|u| within_layout(h, u, spans[5], option_top, controls.option_line_height)).1
+        } else {
+            RECT { left: spans[5].0, top: option_top, right: spans[5].1, bottom: option_top + controls.option_line_height }
+        };
         MoveWindow(
             within_hwnd,
-            within.0 + scale(h, 2),
-            option_top,
-            (within.1 - within.0 - scale(h, 4)).max(1),
-            controls.option_line_height,
+            within.left,
+            within.top,
+            (within.right - within.left).max(1),
+            (within.bottom - within.top).max(1),
             1,
         );
         ShowWindow(
@@ -1005,20 +1135,14 @@ unsafe fn layout(h: HWND) {
                 SW_HIDE
             },
         );
+        // 직접 일수 입력칸은 '직접 일수' 칩 자리에 겹쳐 띄운다(그리기·클릭과 같은 칩 사각형).
         let days = with(|u| u.days_edit);
-        MoveWindow(
-            days,
-            pad + side_w + scale(h, 258),
-            option_top + controls.option_line_height,
-            scale(h, 48),
-            scale(h, 22),
-            1,
-        );
-        ShowWindow(
-            days,
-            // 직접 일수 입력칸은 없앴다(기간은 전체·오늘·7일간·30일간·올해 칩과 기간 메뉴로 고른다).
-            SW_HIDE,
-        );
+        let chip = controls.dates.get(8).copied().unwrap_or(RECT { left: 0, top: 0, right: 1, bottom: 1 });
+        let inset = scale(h, 2);
+        MoveWindow(days, chip.left + inset, chip.top + inset,
+            (chip.right - chip.left - 2 * inset).max(1), (chip.bottom - chip.top - 2 * inset).max(1), 1);
+        let show_days = !modal_open && with(|u| u.days_open) && chip.bottom > chip.top;
+        ShowWindow(days, if show_days { SW_SHOW } else { SW_HIDE });
     }
 }
 
@@ -1182,6 +1306,32 @@ unsafe fn split_into_lines(dc: HDC, text: &str, max_w: i32, max_lines: usize) ->
     }
 }
 
+/// `DT_PATH_ELLIPSIS`와 같은 모양(앞부분 + "..." + 마지막 칸)을 글자 폭을 한 번만 재서 만든다. 결과 행마다
+/// DrawText의 경로 줄임이 폭을 거듭 재서 첫 표시 시간의 큰 몫을 차지했다(UNIFIED3).
+unsafe fn fit_path(dc: HDC, s: &str, max_w: i32) -> String {
+    unsafe {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        if w.is_empty() || max_w <= 0 {
+            return String::new();
+        }
+        let mut dx = vec![0i32; w.len()];
+        let mut size: SIZE = std::mem::zeroed();
+        if GetTextExtentExPointW(dc, w.as_ptr(), w.len() as i32, 0, null_mut(), dx.as_mut_ptr(), &mut size) == 0
+            || size.cx <= max_w
+        {
+            return s.to_owned();
+        }
+        let dots: Vec<u16> = "...".encode_utf16().collect();
+        let mut dots_size: SIZE = std::mem::zeroed();
+        GetTextExtentPoint32W(dc, dots.as_ptr(), dots.len() as i32, &mut dots_size);
+        let (head, tail) = ktm::layout::path_ellipsis_cut(&w, &dx, max_w - dots_size.cx);
+        let mut out = w[..head].to_vec();
+        out.extend(dots);
+        out.extend_from_slice(&w[tail..]);
+        String::from_utf16_lossy(&out)
+    }
+}
+
 unsafe fn draw_open_icon(hdc: HDC, r: RECT, color: u32) {
     unsafe {
         let pen = CreatePen(PS_SOLID, 1, color);
@@ -1228,7 +1378,7 @@ unsafe fn paint(h: HWND) {
         let mut r: RECT = std::mem::zeroed();
         GetClientRect(h, &mut r);
         if r.right > 0 && r.bottom > 0 {
-            draw(h, dc, r);
+            draw(h, dc, r, ps.rcPaint);
         }
         EndPaint(h, &ps);
         if with(|u| u.settings.unified_search && u.state.phase == Phase::Searching) {
@@ -1270,7 +1420,7 @@ unsafe fn prerender(h: HWND) {
                 }];
                 u.terms = vec!["예산".into()];
             });
-            draw(h, dc, r);
+            draw(h, dc, r, r);
             let ed = with(|u| u.edit);
             let mem = CreateCompatibleDC(dc);
             let bm = CreateCompatibleBitmap(dc, r.right, scale(h, 40));
@@ -1293,7 +1443,9 @@ unsafe fn prerender(h: HWND) {
     }
 }
 
-unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
+/// `clip`(그릴 곳, 보통 `PAINTSTRUCT.rcPaint`) 밖의 머리글·검색칸·옵션 줄은 건너뛴다. 결과가 도착했을 때는 결과 영역만
+/// 무효화하므로 바뀌지 않은 위쪽을 다시 그리지 않는다(UNIFIED3 첫 표시 단축).
+unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
     unsafe {
         let mem = CreateCompatibleDC(dc);
         if mem.is_null() {
@@ -1309,10 +1461,10 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
         SetBkMode(mem, TRANSPARENT as i32);
 
         let p = palette();
+        // 칠할 때마다 붓을 만들고 지우지 않고 DC 붓의 색만 바꾼다(UNIFIED3).
         let fill = |rc: RECT, c: u32| {
-            let b = CreateSolidBrush(c);
-            FillRect(mem, &rc, b);
-            DeleteObject(b);
+            SetDCBrushColor(mem, c);
+            FillRect(mem, &rc, GetStockObject(DC_BRUSH as i32));
         };
         let text = |s: &str, mut rc: RECT, c: u32, flags: u32| {
             if rc.right <= rc.left || rc.bottom <= rc.top { return; }
@@ -1327,7 +1479,8 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
             );
         };
 
-        fill(r, p.bg);
+        // 그릴 곳 밖은 화면에 옮기지 않으므로 바탕도 그곳만 칠한다.
+        fill(RECT { top: clip.top.max(r.top), bottom: clip.bottom.min(r.bottom), ..r }, p.bg);
 
         let side_w = { let full = scale(h, SIDEBAR_W); with(|u| ktm::layout::sidebar_width_px(u.state.options.sidebar_open, r.right, full)) };
         if side_w > 0 {
@@ -1340,77 +1493,27 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 },
                 p.tab_bg,
             );
-            let side = with(|u| {
-                let mut lines = vec!["〈  검색 범위".to_string(), "인덱싱된 폴더".to_string()];
-                lines.extend(
-                    u.state
-                        .folder_counts
-                        .iter()
-                        .map(|(n, c)| format!("{n}  {c} 문서")),
-                );
-                lines.push("추천 경로".into());
-                lines.extend(local_drives().iter().map(|d| d.display().to_string()));
-                lines.extend(u.smart_presets.iter().map(|p| format!("◆ {}", p.name)));
-                lines.push("최근 검색".into());
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                let times = u.recent_query_times.clone();
-                lines.extend(u.state.history_entries().iter().map(|e| {
-                    let relative = u
-                        .state
-                        .recent_queries
-                        .iter()
-                        .position(|q| q == &e.query)
-                        .map(|i| {
-                            times
-                                .get(i)
-                                .map(|t| ktm::settings::relative_time_label(now, *t))
-                                .unwrap_or_else(|| "이전".into())
-                        })
-                        .unwrap_or_else(|| "즐겨찾기".into());
-                    format!(
-                        "{} {}  ·  {relative}",
-                        if e.is_favorite { "★" } else { "🕒" },
-                        if e.name.is_empty() { &e.query } else { &e.name }
-                    )
-                }));
-                lines.push("전체 지우기".into());
-                lines
-            });
-            for (i, line) in side.iter().enumerate() {
-                SelectObject(
-                    mem,
-                    if i == 0 {
-                        with(|u| u.small_bold)
-                    } else {
-                        with(|u| u.small)
-                    },
-                );
+            // 그리기와 클릭 판정이 같은 줄 목록·사각형(layout::sidebar_rows/sidebar_row_rect)을 쓴다.
+            let side = with(|u| sidebar_model(u));
+            let ui_scale = scale(h, 100);
+            for (i, row) in side.iter().enumerate() {
+                let rc = ktm::layout::sidebar_row_rect(i, side_w, ui_scale);
+                SelectObject(mem, if row.header { with(|u| u.small_bold) } else { with(|u| u.small) });
+                let count_w = if row.count.is_empty() { 0 } else { scale(h, 44) };
                 text(
-                    line,
-                    RECT {
-                        left: scale(h, 12),
-                        top: scale(h, 40 + i as i32 * SIDEBAR_ROW_H),
-                        right: side_w - scale(h, 8),
-                        bottom: scale(h, 40 + (i as i32 + 1) * SIDEBAR_ROW_H),
-                    },
-                    p.text,
+                    &row.label,
+                    RECT { left: scale(h, 12), right: side_w - scale(h, 8) - count_w, ..rc },
+                    if row.header && i > 0 { p.text_sub } else { p.text },
                     DT_END_ELLIPSIS,
                 );
-                if i == 1 {
-                    text(
-                        "+",
-                        RECT {
-                            left: side_w - scale(h, 38),
-                            top: scale(h, 40 + SIDEBAR_ROW_H),
-                            right: side_w - scale(h, 8),
-                            bottom: scale(h, 40 + 2 * SIDEBAR_ROW_H),
-                        },
-                        p.accent,
-                        DT_CENTER,
-                    );
+                if !row.count.is_empty() {
+                    let is_add = row.count == "+";
+                    let count_rc = if is_add {
+                        RECT { right: side_w - scale(h, 8), ..ktm::layout::sidebar_add_rect(side_w, ui_scale) }
+                    } else {
+                        RECT { left: side_w - scale(h, 8) - count_w, right: side_w - scale(h, 8), ..rc }
+                    };
+                    text(&row.count, count_rc, if is_add { p.accent } else { p.text_faint }, if is_add { DT_CENTER } else { DT_RIGHT });
                 }
             }
         }
@@ -1419,6 +1522,9 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
         let pad = scale(h, 12);
         let bw = scale(h, CAPTION_W);
 
+        // 결과만 바뀐 그리기(clip이 검색칸 아래에서 시작)에서는 ①②를 건너뛴다.
+        let top_band_bottom = head + scale(h, 6) + scale(h, SEARCH_BOX_H) + 1;
+        if clip.top < top_band_bottom {
         // ① 상단 메뉴바
         fill(
             RECT {
@@ -1539,14 +1645,16 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
             FrameRect(mem, &box_r, border_brush);
             DeleteObject(border_brush);
         }
+        }
 
         // ③ 통합 검색: 탭 줄은 없다(본문·위계·파일명을 한 번에 찾는다).
-        with(|u| {
+        let options_bottom = with(|u| {
             let controls = quick_controls(h, u);
             let bands = controls.bands;
             let lpad = pad + side_w;
 
-            // ③a 옵션 바: 모드, 필터, 제외, 저장 프리셋
+            // ③a 옵션 바: 모드, 필터, 제외, 저장 프리셋. 결과만 바뀐 그리기에서는 건너뛴다.
+            if clip.top < bands.options.bottom {
             let oy = bands.options.top;
             let oh = bands.options.bottom - bands.options.top;
             fill(
@@ -1574,22 +1682,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         u.state.options.file_types.join(",")
                     }
                 ),
-                format!(
-                    "기간:{}",
-                    match u.state.date_filter {
-                        DateFilter::All => "전체".to_string(),
-                        DateFilter::Today => "오늘".to_string(),
-                        DateFilter::Last7Days => "7일간".to_string(),
-                        DateFilter::Last30Days => "30일간".to_string(),
-                        DateFilter::ThisYear => "올해".to_string(),
-                        DateFilter::Custom => u
-                            .state
-                            .options
-                            .days
-                            .map(|d| format!("{d}일"))
-                            .unwrap_or_else(|| "지정".into()),
-                    }
-                ),
+                format!("기간:{}", tm_state::period_label(&u.state)),
                 format!(
                     "제외:{}",
                     if u.state.options.exclude_filename {
@@ -1613,7 +1706,20 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 },
             ];
             let spans = option_spans(pad + side_w, r.right - pad);
-            for (label, (left, right)) in option_labels.iter().zip(spans) {
+            let within_open = u.within_open && u.modal.is_none();
+            if within_open {
+                // 결과 내 칸이 열리면 제목만 왼쪽에 쓰고, 입력칸 자리에 테두리를 그린다(입력칸은 자식 창).
+                let (label_rc, edit_rc) = within_layout(h, u, spans[5], oy, controls.option_line_height);
+                text(WITHIN_PREFIX, label_rc, p.text_sub, 0);
+                let frame_rc = RECT { left: edit_rc.left - 1, top: edit_rc.top - 1, right: edit_rc.right + 1, bottom: edit_rc.bottom + 1 };
+                let brush = CreateSolidBrush(p.accent);
+                FrameRect(mem, &frame_rc, brush);
+                DeleteObject(brush);
+            }
+            for (i, (label, (left, right))) in option_labels.iter().zip(spans).enumerate() {
+                if within_open && i == 5 {
+                    continue;
+                }
                 text(
                     label,
                     // 첫 줄은 옵션 띠의 위쪽 절반에만 그린다. 아래 절반은 옵션 팝업 줄이라
@@ -1655,6 +1761,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         DT_CENTER,
                     );
                 }
+            }
             }
 
             let sy = bands.summary.top;
@@ -1712,21 +1819,25 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                     || u.state.selected_ext.is_some()
                     || u.state.selected_folder.is_some(),
             };
-            let summary = format!("{view}  {}", ktm::notice::summary(facts, u.elapsed_secs));
-            text(
-                &summary,
-                RECT {
-                    left: lpad,
-                    top: sy,
-                    right: lpad + (r.right - lpad - scale(h, 132)).max(0) / 3,
-                    bottom: sy + sh,
-                },
-                p.text_sub,
-                DT_END_ELLIPSIS,
-            );
-            let group_left = lpad + (r.right - lpad - scale(h, 132)).max(0) / 3;
-            let group_right = r.right - scale(h, 132);
-            let group_mid = group_left + (group_right - group_left) / 2;
+            // 요약 줄 칸은 클릭 판정과 같은 layout::summary_rects 로 나눈다.
+            let cells = ktm::layout::summary_rects(side_w, pad, r.right, sy, sy + sh, scale(h, 100));
+            text(view, cells.view, p.text_sub, DT_CENTER);
+            let mut summary = ktm::notice::summary(facts, u.elapsed_secs);
+            // SEARCHQ3: 약어·비슷한 표기로 함께 찾았으면 결과 위 요약 줄에 쉬운 말로 알린다(자리가 모자라면 줄임).
+            if !display_ids.is_empty() {
+                let shown: Vec<&str> = display_ids.iter().take(200).flat_map(|&i| [u.rows[i].name.as_str(), u.rows[i].snippet.as_str()]).collect();
+                if let Some(note) = ktm::abbrev::note(&u.state.query, ktm::abbrev::active().as_deref(), &shown) {
+                    let avail = (cells.text.right - cells.text.left).max(0);
+                    let candidates = [format!("{summary}  ·  {note}"), format!("{summary}  ·  비슷한 말도 함께 찾았어요"), summary.clone()];
+                    summary = ktm::layout::pick_fitting_label(&candidates, avail, |t| {
+                        let w = wide(t);
+                        let mut sz: SIZE = std::mem::zeroed();
+                        GetTextExtentPoint32W(mem, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
+                        sz.cx
+                    });
+                }
+            }
+            text(&summary, cells.text, p.text_sub, DT_END_ELLIPSIS);
             let fit_label = |full: String, short: String, avail: i32| -> String {
                 ktm::layout::pick_fitting_label(&[full, short], avail, |t| {
                     let w = wide(t);
@@ -1741,14 +1852,9 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 &fit_label(
                     format!("파일명 매치 {}{}", groups.filename, arrow_f),
                     format!("이름 {}{}", groups.filename, arrow_f),
-                    group_mid - group_left,
+                    cells.filename.right - cells.filename.left,
                 ),
-                RECT {
-                    left: group_left,
-                    top: sy,
-                    right: group_mid,
-                    bottom: sy + sh,
-                },
+                cells.filename,
                 p.text_sub,
                 DT_END_ELLIPSIS,
             );
@@ -1756,44 +1862,26 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 &fit_label(
                     format!("본문 매치 {}{}", groups.body, arrow_b),
                     format!("본문 {}{}", groups.body, arrow_b),
-                    group_right - group_mid,
+                    cells.body.right - cells.body.left,
                 ),
-                RECT {
-                    left: group_mid,
-                    top: sy,
-                    right: group_right,
-                    bottom: sy + sh,
-                },
+                cells.body,
                 p.text_sub,
                 DT_END_ELLIPSIS,
             );
-            let copy_rc = RECT {
-                left: r.right - scale(h, 124),
-                top: sy,
-                right: r.right - scale(h, 66),
-                bottom: sy + sh,
-            };
-            let csv_rc = RECT {
-                left: r.right - scale(h, 62),
-                top: sy,
-                right: r.right - scale(h, 4),
-                bottom: sy + sh,
-            };
-            fill(copy_rc, p.tab_hover);
-            fill(csv_rc, p.tab_hover);
-            text("[복사]", copy_rc, p.text, DT_CENTER);
-            text("[CSV]", csv_rc, p.text, DT_CENTER);
+            fill(cells.copy, p.tab_hover);
+            fill(cells.csv, p.tab_hover);
+            text("[복사]", cells.copy, p.text, DT_CENTER);
+            text("[CSV]", cells.csv, p.text, DT_CENTER);
 
             // 기간·형식·폴더를 독립된 줄에 쌓는다. 그리기와 클릭은 같은 측정 사각형을 쓴다.
-            let dates = [DateFilter::All, DateFilter::Today, DateFilter::Last7Days,
-                DateFilter::Last30Days, DateFilter::ThisYear];
+            let active_period = tm_state::active_period_chip(&u.state);
             let extensions = [None, Some("hwp"), Some("pdf"), Some("docx"), Some("xlsx")];
             let folder_labels = folder_chips(u);
             for (kind, rects) in [&controls.dates, &controls.extensions, &controls.folders].into_iter().enumerate() {
                 for (i, rc) in rects.iter().enumerate() {
                     let label = match kind { 0 => DATE_LABELS[i], 1 => EXT_LABELS[i], _ => &folder_labels[i].0 };
                     let active = i > 0 && match kind {
-                        0 => u.state.date_filter == dates[i-1],
+                        0 => active_period == Some(i - 1),
                         1 => match extensions[i-1] {
                             None => u.state.selected_ext.is_none(),
                             Some(ext) => u.state.selected_ext.as_deref().is_some_and(|s|s.contains(ext)),
@@ -1963,6 +2051,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
 
             // ⑥ 목록이 비면 이유를 목록 자리에 크게 보인다: 결과 없음 / 검색 못함·색인 준비 중 /
             // 일부만 검색 / 조건 때문에 숨김. 상태줄 한 줄로만 보이면 놓친다.
+            SUGGESTION_RECTS.with(|r| r.borrow_mut().clear());
             if !u.state.query.trim().is_empty() {
                 if let Some(note) = ktm::notice::notice(facts) {
                     let ey = bands.list_top + scale(h, 12);
@@ -1973,11 +2062,44 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                     let ws = wide(&note.detail);
                     let mut rc = RECT { left: lpad, top: ey + scale(h, 30), right: r.right - pad, bottom: ey + scale(h, 130) };
                     DrawTextW(mem, ws.as_ptr(), (ws.len() - 1) as i32, &mut rc, DT_WORDBREAK | DT_NOPREFIX);
+                    // SEARCHQ3: 결과가 정말 없을 때만 '이것을 찾으셨나요?' 제안(누르거나 Alt+1~3).
+                    let mut spots: Vec<(RECT, String)> = Vec::new();
+                    if note.title == "검색 결과가 없습니다" && !u.suggestions.is_empty() {
+                        let mut calc = RECT { left: lpad, top: ey + scale(h, 30), right: r.right - pad, bottom: ey + scale(h, 130) };
+                        DrawTextW(mem, ws.as_ptr(), (ws.len() - 1) as i32, &mut calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
+                        let sy = calc.bottom.max(ey + scale(h, 50)) + scale(h, 12);
+                        let lh = scale(h, 26);
+                        let measure = |t: &str| {
+                            let w = wide(t);
+                            let mut sz: SIZE = std::mem::zeroed();
+                            GetTextExtentPoint32W(mem, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
+                            sz.cx
+                        };
+                        let title = ktm::notice::suggestion_title();
+                        SelectObject(mem, u.font_bold);
+                        let tw = measure(title);
+                        text(title, RECT { left: lpad, top: sy, right: lpad + tw + 1, bottom: sy + lh }, p.text, 0);
+                        SelectObject(mem, u.font);
+                        let mut x = lpad + tw + scale(h, 14);
+                        for (i, s) in u.suggestions.iter().take(3).enumerate() {
+                            let label = format!("{s}  (Alt+{})", i + 1);
+                            let w = measure(&label).min((r.right - pad - x).max(0));
+                            if w <= 0 {
+                                break;
+                            }
+                            let spot = RECT { left: x, top: sy, right: x + w, bottom: sy + lh };
+                            text(&label, spot, p.accent, DT_END_ELLIPSIS);
+                            spots.push((spot, s.clone()));
+                            x += w + scale(h, 18);
+                        }
+                    }
+                    SUGGESTION_RECTS.with(|r| *r.borrow_mut() = spots);
                 }
             }
 
             // ⑦ 결과 목록 (클립보드 popup.rs 행 스타일)
-            let top_y = list_top_coord(h, u);
+            // 이미 잰 배치를 쓴다(같은 상태의 `list_top_coord`와 같다).
+            let top_y = bands.list_top;
             let rh = row_height(h);
             let status_h = scale(h, STATUS_H);
             let preview_h = fitting_preview_height(r.bottom-top_y-status_h,rh,scale(h,PREVIEW_H),
@@ -1989,6 +2111,11 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
             let line_h2 = scale(h, 24);
             let folder_w = scale(h, ROW_FOLDER_W);
 
+            // 배지 높이의 기준 글자 크기는 행마다 같다(굵은 본문 글꼴).
+            SelectObject(mem, u.font_bold);
+            let mut badge_ts: SIZE = std::mem::zeroed();
+            let badge_probe = wide("가");
+            GetTextExtentPoint32W(mem, badge_probe.as_ptr(), 1, &mut badge_ts);
             for (slot, &n) in visible_indices
                 .iter()
                 .enumerate()
@@ -2064,7 +2191,8 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         bottom: y + line_h1,
                     },
                     p.row_text(sel, p.number),
-                    DT_CENTER,
+                    // 짧은 글자라 칸 안에 들어간다. 자르지 않으면 DrawText가 조금 빠르다(UNIFIED3).
+                    DT_CENTER | DT_NOCLIP,
                 );
 
                 // 종류 태그/아이콘
@@ -2105,9 +2233,6 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 let badge_right = text_right;
                 let ext = if row.is_dir { "폴더" } else { ktm::backend::extension_label(&row.name) };
                 // 배지 사각형은 글자 높이 기준으로 첫 줄 한가운데에 맞춘다(고배율에서 글자가 아래로 치우치지 않게).
-                let mut badge_ts: SIZE = std::mem::zeroed();
-                let probe = wide("가");
-                GetTextExtentPoint32W(mem, probe.as_ptr(), 1, &mut badge_ts);
                 let badge_h = (badge_ts.cy + scale(h, 4)).min(line_h1);
                 let badge_top = gy + scale(h, 1) + (line_h1 - scale(h, 1) - badge_h) / 2;
                 let ext_rc = RECT {
@@ -2117,15 +2242,32 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                     bottom: badge_top + badge_h,
                 };
                 fill(ext_rc, p.tab_hover);
-                text(ext, ext_rc, p.text_sub, DT_CENTER);
+                text(ext, ext_rc, p.text_sub, DT_CENTER | DT_NOCLIP);
                 if !reason_label.is_empty() {
                     let reason_rc = RECT { left: badge_right - badge_w - reason_w - scale(h, 4), top: badge_top, right: badge_right - badge_w - scale(h, 4), bottom: badge_top + badge_h };
                     fill(reason_rc, p.selected);
-                    text(&reason_label, reason_rc, p.accent, DT_CENTER);
+                    // 바탕이 '선택' 색이므로 고대비에서는 선택 글자색(밝게·어둡게 테마는 그대로 강조색).
+                    text(&reason_label, reason_rc, p.row_text(true, p.accent), DT_CENTER | DT_NOCLIP);
                 }
                 // 첫 줄: 파일명 오른쪽에 흐린 폴더 경로를 이어 붙인다(둘째 줄은 발췌 문장 전용이라
                 // 예전처럼 경로와 발췌가 같은 줄에 겹쳐 그려지지 않는다).
-                let name_limit = badge_right - badge_w - reason_w - scale(h, 4);
+                let badges_left = badge_right - badge_w - reason_w - scale(h, 4);
+                // 첫 줄 오른쪽(배지 왼쪽)에 수정 날짜·시각을 흐리게 쓴다. 이름 칸이 너무 좁아지면 생략.
+                let modified = if u.settings.show_modified { ktm::backend::modified_label(row.date) } else { None };
+                SelectObject(mem, u.small);
+                let modified_w = modified.as_deref().map_or(0, |t| {
+                    let w = wide(t);
+                    let mut sz: SIZE = std::mem::zeroed();
+                    GetTextExtentPoint32W(mem, w.as_ptr(), (w.len() - 1) as i32, &mut sz);
+                    sz.cx + scale(h, 10)
+                });
+                let modified_w = if badges_left - name_left >= modified_w + scale(h, 90) { modified_w } else { 0 };
+                if let (Some(label), true) = (modified.as_deref(), modified_w > 0) {
+                    text(label, RECT { left: badges_left - modified_w, top: gy + scale(h, 2), right: badges_left - scale(h, 4), bottom: gy + line_h1 },
+                        p.row_text(sel, p.text_faint), DT_RIGHT);
+                }
+                SelectObject(mem, u.font_bold);
+                let name_limit = badges_left - modified_w;
                 let name_wide = wide(&row.name);
                 let mut name_size: SIZE = std::mem::zeroed();
                 GetTextExtentPoint32W(mem, name_wide.as_ptr(), (name_wide.len() - 1) as i32, &mut name_size);
@@ -2155,16 +2297,18 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 ); }
                 if let Some(path_left) = path_left {
                     SelectObject(mem, u.small);
+                    let path_rc = RECT {
+                        left: path_left,
+                        top: gy + scale(h, 2),
+                        right: name_limit - scale(h, 8),
+                        bottom: gy + line_h1,
+                    };
                     text(
-                        path_text,
-                        RECT {
-                            left: path_left,
-                            top: gy + scale(h, 2),
-                            right: name_limit - scale(h, 8),
-                            bottom: gy + line_h1,
-                        },
+                        &fit_path(mem, path_text, path_rc.right - path_rc.left),
+                        path_rc,
                         p.row_text(sel, p.text_faint),
-                        DT_PATH_ELLIPSIS,
+                        // `fit_path`가 칸 폭에 맞춰 줄였다.
+                        DT_NOCLIP,
                     );
                 }
 
@@ -2185,41 +2329,30 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
 
                 // 둘째 줄: 경로 (흐리게)
                 SelectObject(mem, u.small);
-                let date = ktm::backend::format_korean_datetime(row.date).unwrap_or_default();
-                let (show_location, show_date) =
-                    (u.settings.show_location, u.settings.show_modified);
-                let location = if show_location {
-                    row.parent.as_str()
-                } else {
-                    ""
-                };
-                let meta = match (location.is_empty(), date.is_empty() || !show_date) {
-                    (true, true) => String::new(),
-                    (false, true) => location.to_string(),
-                    (true, false) => date,
-                    (false, false) => format!("{location}  |  {date}"),
-                };
+                // 수정 시각은 첫 줄 오른쪽에 있으므로 둘째 줄은 경로만 쓴다(날짜만 아는 색인에 '오전 12:00'을 붙이던 것 정리).
+                let meta = if u.settings.show_location { row.parent.clone() } else { String::new() };
                 // 발췌·위치 문장이 있으면 둘째 줄은 그쪽이 쓴다(경로는 첫 줄 오른쪽에 있음).
                 let second_line_taken = !row.snippet.is_empty() || !row.location.is_empty();
                 if !second_line_taken {
-                text(
-                    &meta,
-                    RECT {
-                        left: if grid {
-                            row_rc.left + scale(h, 8)
-                        } else {
-                            side_w + scale(h, 68)
-                        },
-                        top: gy + line_h1,
-                        right: if grid {
-                            row_rc.right - scale(h, 8)
-                        } else {
-                            text_right
-                        },
-                        bottom: gy + rh,
+                let meta_rc = RECT {
+                    left: if grid {
+                        row_rc.left + scale(h, 8)
+                    } else {
+                        side_w + scale(h, 68)
                     },
+                    top: gy + line_h1,
+                    right: if grid {
+                        row_rc.right - scale(h, 8)
+                    } else {
+                        text_right
+                    },
+                    bottom: gy + rh,
+                };
+                text(
+                    &fit_path(mem, &meta, meta_rc.right - meta_rc.left),
+                    meta_rc,
                     p.row_text(sel, p.text_faint),
-                    DT_PATH_ELLIPSIS,
+                    DT_NOCLIP,
                 );
                 }
 
@@ -2312,7 +2445,8 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
             let related_groups = ktm::backend::display_query_groups(&u.state.query, u.settings.related_queries);
             let chip_labels: Vec<String> = if u.settings.related_queries && related_groups.len()<2 { Vec::new() }
                 else { related_groups.iter().enumerate().take(8).map(|(i,g)| format!("{}. {}", i+1, g.trim())).collect() };
-            let chip_rects = quick_controls(h, u).related;
+            // 위에서 잰 배치를 그대로 쓴다(그리기마다 글꼴 측정을 한 번 더 하지 않게).
+            let chip_rects = &controls.related;
             SelectObject(mem, u.small);
             for (i, (group, chip)) in chip_labels.iter().zip(chip_rects.iter()).enumerate() {
                 let (bg, fg) = p.group_highlight(i, ui_theme::theme().kind == ui_theme::Kind::Dark);
@@ -2410,6 +2544,12 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
             } else {
                 match u.state.phase {
                     Phase::Searching => ("검색 중…".into(), String::new()),
+                    // UNIFIED3: 통합 검색에서 문법 항목은 파일명 단에만 적용했다고 알린다.
+                    Phase::Results if u.settings.unified_search
+                        && ktm::backend::unified::content_query(&u.state.query).dropped => (
+                        format!("문서 {}건", u.rows.len()),
+                        ktm::backend::unified::SYNTAX_NAMES_ONLY_SHORT.into(),
+                    ),
                     Phase::Results if kfind_core::name_syntax::has_value_conditions(&u.state.query) => (
                         format!("문서 {}건", u.rows.len()),
                         kfind_core::name_syntax::VALUE_GUIDE.into(),
@@ -2418,9 +2558,11 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         format!("문서 {}건 · {}쪽", u.rows.len(), u.unified_page + 1),
                         "Ctrl+PgUp 이전 · Ctrl+PgDn 이어보기".into(),
                     ),
-                    Phase::Results => (
-                        format!("문서 {}건", u.rows.len()),
-                        format!("폴더 {}개", u.state.folder_counts.len()),
+                    // 왼쪽은 이번 결과 수·폴더 수, 오른쪽은 색인 전체 문서·폴더 수(QMSUI3).
+                    Phase::Results => ktm::layout::results_status(
+                        u.rows.len(),
+                        u.state.folder_counts.len(),
+                        index_totals(u),
                     ),
                     _ if u.state.query.trim().is_empty()
                         && !u.state.history_entries().is_empty() =>
@@ -2463,7 +2605,9 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                 p.text_sub,
                 DT_RIGHT | DT_END_ELLIPSIS,
             );
+            bands.options.bottom
         });
+        edit(|u| u.painted_options_bottom = options_bottom);
 
         // 틀 없는 창 테두리 1px
         frame::own_border(mem, r);
@@ -2755,6 +2899,8 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         "최대 파일 크기 MB",
                         "클라우드/네트워크 본문 스킵",
                         "시스템 폴더 허용",
+                        "약어 함께 찾기(기재부 → 기획재정부)",
+                        "내 약어 추가",
                     ],
                     _ => &["설정과 인덱스 상태", "오류 로그 폴더 열기", "파일명 색인 지금 다시 만들기(시작·초기화)"],
                 };
@@ -2837,6 +2983,18 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         } else {
                             "끔".to_string()
                         },
+                        if s.abbreviations {
+                            "켬".to_string()
+                        } else {
+                            "끔".to_string()
+                        },
+                        with(|u| match &u.user_abbreviations.problem {
+                            Some(p) if !u.user_abbreviations.writable => p.clone(),
+                            _ => format!(
+                                "{}개 · 검색창에 '약어=본딧말' 적고 클릭",
+                                u.user_abbreviations.entries.len()
+                            ),
+                        }),
                     ],
                     _ => vec![
                         format!(
@@ -2873,6 +3031,30 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT) {
                         p.accent,
                         DT_END_ELLIPSIS,
                     );
+                }
+                if active == 2 {
+                    // SEARCHQ3: 사용자 약어 목록(끝의 [삭제]를 누르면 지움).
+                    let list_top = mr.content.top + line * 8;
+                    let list_line = scale(h, 26).max(1);
+                    let entries = with(|u| u.user_abbreviations.entries.clone());
+                    for (i, e) in entries.iter().enumerate() {
+                        let y = list_top + i as i32 * list_line;
+                        if y + list_line > mr.content.bottom {
+                            break;
+                        }
+                        text(
+                            &format!("{} → {}", e.short, e.long),
+                            RECT { left: mr.content.left, top: y, right: mr.content.right * 2 / 3, bottom: y + list_line },
+                            p.text_sub,
+                            DT_END_ELLIPSIS,
+                        );
+                        text(
+                            "[삭제]",
+                            RECT { left: mr.content.right * 2 / 3, top: y, right: mr.content.right, bottom: y + list_line },
+                            p.accent,
+                            DT_RIGHT,
+                        );
+                    }
                 }
                 if active == 1 {
                     let list_top = mr.content.top + line * 4;
@@ -3053,6 +3235,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 let ed = with(|u| u.edit);
                 let within_ed = with(|u| u.within_edit);
                 let source = l as HWND;
+                if source == with(|u| u.days_edit) {
+                    // 직접 일수: 숫자를 바꿀 때마다 기간을 다시 정한다(1~36,500일).
+                    let mut buf = [0u16; 8];
+                    let n = GetWindowTextW(source, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+                    if let Ok(days) = String::from_utf16_lossy(&buf[..n]).trim().parse::<u32>() {
+                        if days > 0 {
+                            event(h, Event::SetPeriodDays { days: Some(days), today: today_ymd() });
+                        }
+                    }
+                    InvalidateRect(h, null(), 0);
+                    return 0;
+                }
                 if source == within_ed {
                     let len = GetWindowTextLengthW(within_ed).min(1024);
                     let mut s = vec![0u16; len as usize + 1];
@@ -3279,6 +3473,43 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                     return 0;
                                 }
                             }
+                            if current_tab == 2 && idx >= 6 {
+                                // SEARCHQ3: 약어 켬/끔, 내 약어 더하기(검색창 글 '약어=본딧말'), 목록의 [삭제].
+                                let path = with(|u| ktm::abbrev::user_path(&u.settings_path));
+                                let list_top = top + scale(h, 38) * 8;
+                                let list_line = scale(h, 26).max(1);
+                                let message = if idx == 6 {
+                                    edit(|u| u.settings.abbreviations = !u.settings.abbreviations);
+                                    let (s, sp) = with(|u| (u.settings.clone(), u.settings_path.clone()));
+                                    let _ = s.save(&sp);
+                                    None
+                                } else if idx == 7 && y < list_top {
+                                    let typed = with(|u| u.state.query.clone());
+                                    let mut list = with(|u| u.user_abbreviations.clone());
+                                    let r = ktm::abbrev::add(&path, &mut list, &typed);
+                                    edit(|u| u.user_abbreviations = list);
+                                    Some(r.unwrap_or_else(|e| e))
+                                } else if y >= list_top && x >= rc_w.right * 2 / 3 {
+                                    let row = ((y - list_top) / list_line) as usize;
+                                    let mut list = with(|u| u.user_abbreviations.clone());
+                                    if row < list.entries.len() {
+                                        let r = ktm::abbrev::remove(&path, &mut list, row);
+                                        edit(|u| u.user_abbreviations = list);
+                                        Some(r.unwrap_or_else(|e| e))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                };
+                                let active = with(|u| ktm::abbrev::synonyms(u.settings.abbreviations, &u.user_abbreviations));
+                                ktm::abbrev::set_active(active);
+                                if let Some(m) = message {
+                                    edit(|u| u.status_text = m);
+                                }
+                                InvalidateRect(h, null(), 0);
+                                return 0;
+                            }
                             if current_tab == 3 && idx == 2 {
                                 // 파일명 색인 수동 시작·초기화: 서비스에 names_build 요청(바로 돌아오는 가벼운 호출).
                                 let message = match ktm::backend::pipe_names_build(ktm::backend::PIPE_NAME) {
@@ -3479,6 +3710,18 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     InvalidateRect(h, null(), 0);
                     return 0;
                 }
+                // SEARCHQ3: '이것을 찾으셨나요?' 제안을 누르면 그 검색어로 다시 찾는다.
+                let picked = SUGGESTION_RECTS.with(|r| {
+                    r.borrow()
+                        .iter()
+                        .find(|(rc, _)| x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom)
+                        .map(|(_, s)| s.clone())
+                });
+                if let Some(s) = picked {
+                    event(h, Event::ApplySuggestion(s));
+                    InvalidateRect(h, null(), 0);
+                    return 0;
+                }
                 let head = scale(h, HEAD_H);
                 let bw = scale(h, CAPTION_W);
                 let pad = scale(h, 12);
@@ -3498,11 +3741,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     }
                 }
                 let side_w = { let full = scale(h, SIDEBAR_W); with(|u| ktm::layout::sidebar_width_px(u.state.options.sidebar_open, rc_w.right, full)) };
-                let logical_sidebar_x = x * SIDEBAR_W / side_w.max(1);
-                let sidebar_top = scale(h, 40);
-                let logical_sidebar_y =
-                    40 + (y - sidebar_top) * SIDEBAR_ROW_H / scale(h, SIDEBAR_ROW_H).max(1);
-                if hit_sidebar_add(logical_sidebar_x, logical_sidebar_y, SIDEBAR_W, side_w > 0) {
+                // 사이드바는 그린 줄 목록·사각형과 같은 계산으로 판정한다(예전에는 스마트 폴더 머리글이
+                // 그리기에 없어 최근 검색·전체 지우기 클릭이 한 줄씩 어긋났다).
+                // 상태줄에 가려진 줄은 누를 수 없다(그려 보이지 않는 줄이 눌리던 것).
+                let sidebar_hit = if side_w > 0 && x < side_w && y < rc_w.bottom - scale(h, STATUS_H) {
+                    with(|u| ktm::layout::hit_sidebar_rows(&sidebar_model(u), x, y, side_w, scale(h, 100)))
+                } else { None };
+                if sidebar_hit == Some(SidebarHit::AddFolder) {
                     if let Some(path) = pick_folder(h) {
                         event(h, Event::SetFolderFilter(Some(path)));
                     }
@@ -3528,46 +3773,30 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                 }
 
                 if side_w > 0 && x < side_w {
-                    let folders = with(|u| u.state.folder_counts.clone());
-                    let preset_count = with(|u| u.smart_presets.len());
-                    let history_count = with(|u| u.state.history_entries().len());
-                    let sidebar_top = scale(h, 40);
-                    let logical_y =
-                        40 + (y - sidebar_top) * SIDEBAR_ROW_H / scale(h, SIDEBAR_ROW_H).max(1);
-                    let logical_x = x * SIDEBAR_W / side_w.max(1);
-                    match hit_sidebar(
-                        logical_x,
-                        logical_y,
-                        SIDEBAR_W,
-                        true,
-                        folders.len(),
-                        preset_count,
-                        history_count,
-                        local_drives().len(),
-                    ) {
-                        Some(SidebarHit::Toggle) => event(h, Event::ToggleSidebar),
+                    match sidebar_hit {
+                        Some(SidebarHit::Toggle) => {
+                            event(h, Event::ToggleSidebar);
+                            resize_for_sidebar(h, with(|u| u.state.options.sidebar_open));
+                            layout(h);
+                        }
+                        Some(SidebarHit::AddFolder) => {}
                         Some(SidebarHit::IndexedFolder(i)) => {
-                            if let Some((name, _)) = folders.get(i) {
-                                event(h, Event::SetFolderFilter(Some(name.clone())));
+                            if let Some((_, path, _)) = with(|u| sidebar_folders(u)).get(i) {
+                                event(h, Event::SetFolderFilter(Some(path.clone())));
                             }
                         }
                         Some(SidebarHit::Recommended(i)) => {
-                            let part = ["Desktop", "Documents", "Downloads"][i.min(2)];
-                            if let Some(profile) = std::env::var_os("USERPROFILE") {
-                                let mut path = PathBuf::from(profile).join(part);
-                                if !path.is_dir() {
-                                    let korean = ["바탕 화면", "문서", "다운로드"][i.min(2)];
-                                    path = PathBuf::from(
-                                        std::env::var_os("USERPROFILE").unwrap_or_default(),
-                                    )
-                                    .join(korean);
-                                }
-                                event(
-                                    h,
-                                    Event::SetFolderFilter(Some(
-                                        path.to_string_lossy().into_owned(),
-                                    )),
-                                );
+                            // 앞 세 칸은 사용자 폴더(바탕 화면·문서·다운로드), 그 뒤는 그린 드라이브 순서.
+                            let path = if let Some((korean, part)) = ktm::layout::RECOMMENDED_FOLDERS.get(i) {
+                                std::env::var_os("USERPROFILE").map(|profile| {
+                                    let english = PathBuf::from(&profile).join(part);
+                                    if english.is_dir() { english } else { PathBuf::from(profile).join(korean) }
+                                })
+                            } else {
+                                local_drives().get(i - ktm::layout::RECOMMENDED_FOLDERS.len()).cloned()
+                            };
+                            if let Some(path) = path {
+                                event(h, Event::SetFolderFilter(Some(path.to_string_lossy().into_owned())));
                             }
                         }
                         Some(SidebarHit::Preset(i)) => {
@@ -3675,62 +3904,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             }
                         }
                         Some(OptionControl::Period) => {
+                            // 기간 메뉴는 기간 칩과 같은 목록·같은 처리(choose_period)를 쓴다.
                             let menu = CreatePopupMenu();
-                            let labels = [
-                                "전체", "오늘", "7일간", "30일간", "올해", "90일", "6개월", "1년",
-                            ];
-                            for (i, label) in labels.iter().enumerate() {
-                                AppendMenuW(menu, MF_STRING, 300 + i, wide(label).as_ptr());
+                            let active = with(|u| tm_state::active_period_chip(&u.state));
+                            for (i, label) in DATE_LABELS.iter().skip(1).enumerate() {
+                                let flags = MF_STRING | if active == Some(i) { MF_CHECKED } else { 0 };
+                                AppendMenuW(menu, flags, 300 + i, wide(label).as_ptr());
                             }
                             let mut pt = POINT { x: 0, y: 0 };
                             GetCursorPos(&mut pt);
-                            let cmd = TrackPopupMenu(
-                                menu,
-                                TPM_RETURNCMD | TPM_NONOTIFY,
-                                pt.x,
-                                pt.y,
-                                0,
-                                h,
-                                null(),
-                            );
+                            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, h, null());
                             DestroyMenu(menu);
-                            // 기간은 검색창 글자가 아닌 내부 상태로만 고른다(칩과 같은 상태).
-                            let today = ktm::backend::current_kst_ymd();
-                            let end = (today.0 * 10000 + today.1 * 100 + today.2) as i64;
-                            match cmd {
-                                300 => {
-                                    event(h, Event::SetDays(None));
-                                    event(h, Event::SetDateFilter(DateFilter::All));
-                                }
-                                301 => {
-                                    event(h, Event::SetDays(Some(0)));
-                                    event(h, Event::SetDateFilter(DateFilter::Today));
-                                }
-                                302 => {
-                                    event(h, Event::SetDays(Some(7)));
-                                    event(h, Event::SetDateFilter(DateFilter::Last7Days));
-                                }
-                                303 => {
-                                    event(h, Event::SetDays(Some(30)));
-                                    event(h, Event::SetDateFilter(DateFilter::Last30Days));
-                                }
-                                304 => {
-                                    event(h, Event::SetDays(None));
-                                    event(h, Event::SetDateFilter(DateFilter::ThisYear));
-                                }
-                                305 => {
-                                    event(h, Event::SetDays(Some(90)));
-                                    event(h, Event::SetCustomDate(ktm::backend::shift_ymd(end, -90), end));
-                                }
-                                306 => {
-                                    event(h, Event::SetDays(Some(180)));
-                                    event(h, Event::SetCustomDate(ktm::backend::shift_ymd_months(end, -6), end));
-                                }
-                                307 => {
-                                    event(h, Event::SetDays(Some(365)));
-                                    event(h, Event::SetCustomDate(ktm::backend::shift_ymd_months(end, -12), end));
-                                }
-                                _ => {}
+                            if (300..300 + DATE_LABELS.len() as i32 - 1).contains(&cmd) {
+                                choose_period(h, (cmd - 300) as usize);
                             }
                         }
                         Some(OptionControl::ExcludeFilename) => {
@@ -3754,10 +3940,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                         None => {}
                     }
                 } else if hit_quick_band(x, y, bands.summary) {
-                    let sy = bands.summary.top;
-                    let group_left = pad + side_w + (rc_w.right - pad - side_w - scale(h, 132)).max(0) / 3;
-                    let group_right = rc_w.right - scale(h, 132);
-                    if x >= rc_w.right - scale(h, 124) && x < rc_w.right - scale(h, 66) {
+                    let cells = ktm::layout::summary_rects(side_w, pad, rc_w.right, bands.summary.top, bands.summary.bottom, scale(h, 100));
+                    let hit = ktm::layout::hit_summary(x, y, &cells);
+                    if hit == Some(SummaryHit::Copy) {
                         let rows = with(|u| {
                             let idx = ktm::layout::display_result_indices(
                                 &u.rows,
@@ -3784,7 +3969,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                 .unwrap_or_else(|e| e)
                         };
                         edit(|u| u.status_text = message);
-                    } else if x >= rc_w.right - scale(h, 62) && x < rc_w.right - scale(h, 4) {
+                    } else if hit == Some(SummaryHit::Csv) {
                         let rows = with(|u| {
                             let idx = ktm::layout::display_result_indices(
                                 &u.rows,
@@ -3810,18 +3995,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             }
                             Err(e) => edit(|u| u.status_text = format!("CSV 저장 실패: {e}")),
                         }
-                    } else if let Some(filename) =
-                        hit_summary_group(x, y, sy, bands.summary.bottom-sy, group_left, group_right)
-                    {
-                        event(h, Event::ToggleGroup(filename));
-                    } else if x >= side_w && x < pad + side_w + scale(h, 34) {
+                    } else if hit == Some(SummaryHit::FilenameGroup) || hit == Some(SummaryHit::BodyGroup) {
+                        event(h, Event::ToggleGroup(hit == Some(SummaryHit::FilenameGroup)));
+                    } else if hit == Some(SummaryHit::View) {
                         event(h, Event::ToggleView);
                     }
                 } else if hit_quick_band(x, y, bands.filters) {
-                    let dates = [DateFilter::All, DateFilter::Today, DateFilter::Last7Days,
-                        DateFilter::Last30Days, DateFilter::ThisYear];
                     if let Some(i) = controls.dates.iter().skip(1).position(|rc| hit_quick_band(x,y,*rc)) {
-                        event(h, Event::SetDateFilter(dates[i]));
+                        choose_period(h, i);
                     } else if let Some(i) = controls.extensions.iter().skip(1).position(|rc| hit_quick_band(x,y,*rc)) {
                         let exts = [None, Some("hwp"), Some("pdf"), Some("docx"), Some("xlsx")];
                         let ext = exts[i].map(str::to_owned);
@@ -3913,12 +4094,22 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
             }
             READY => {
                 let answers = with(|u| u.rx.try_iter().collect::<Vec<_>>());
+                // 통합 검색 결과는 도착할 때 결과 영역을 바로 그린다. 그것만 온 경우 창 전체를 다시 그리지 않는다.
+                let painted_each = !answers.is_empty() && answers.iter().all(|r| matches!(r, Reply::Unified(..)));
                 for reply in answers {
                     match reply {
                         Reply::TopTopics(topics) => {
                             edit(|u| {
                                 u.state.top_topics = topics;
                             });
+                            continue;
+                        }
+                        Reply::Overview(docs, folders) => {
+                            edit(|u| {
+                                u.index_docs = Some(docs);
+                                u.index_folders = Some(folders);
+                            });
+                            InvalidateRect(h, null(), 0);
                             continue;
                         }
                         Reply::UnifiedSession(g, session) => {
@@ -3938,6 +4129,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                     u.coverage = Some(coverage);
                                 }
                             });
+                            continue;
+                        }
+                        Reply::Suggest(g, list) => {
+                            edit(|u| {
+                                if g == u.state.generation {
+                                    u.suggestions = list;
+                                }
+                            });
+                            InvalidateRect(h, null(), 0);
                             continue;
                         }
                         Reply::Snippets(g, rows) => {
@@ -3994,7 +4194,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                             });
                             // Paint each published state even if faster later sources
                             // are already queued in rx; the first filenames stay observable.
-                            InvalidateRect(h, null(), 0);
+                            // UNIFIED3: 무효화는 위 SearchPartFinished가 결과 영역(형식·폴더 칩부터 아래)만 했다.
                             UpdateWindow(h);
                         }
                         Reply::Search(g, tab, result, start, times) => {
@@ -4071,7 +4271,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                         }
                     }
                 }
-                InvalidateRect(h, null(), 0);
+                if !painted_each {
+                    InvalidateRect(h, null(), 0);
+                }
                 0
             }
             WARMED => {
@@ -4165,6 +4367,9 @@ pub fn run() -> Result<(), String> {
             Some(p) => PathBuf::from(p),
             None => ktm::paths::default_index()?,
         };
+        // SEARCHQ3: 약어 사전(내장 + 사용자 파일). 읽지 못하면 내장만 쓰고 파일은 건드리지 않는다.
+        let user_abbreviations = ktm::abbrev::load(&ktm::abbrev::user_path(&data.join("settings.json")));
+        ktm::abbrev::set_active(ktm::abbrev::synonyms(settings.abbreviations, &user_abbreviations));
         let started = Instant::now();
         let pending = Arc::new((Mutex::new(Pending::default()), Condvar::new()));
         let (tx, rx) = mpsc::channel();
@@ -4294,6 +4499,9 @@ pub fn run() -> Result<(), String> {
                 within_edit: within_ed,
                 days_edit: days_ed,
                 within_open: false,
+                days_open: false,
+                index_docs: None,
+                index_folders: None,
                 font: null_mut(),
                 font_bold: null_mut(),
                 small: null_mut(),
@@ -4312,6 +4520,7 @@ pub fn run() -> Result<(), String> {
                 first_input_paint: None,
                 last_input_paint_ms: None,
                 unified_paint: None,
+                painted_options_bottom: -1,
                 unified_names_painted: false,
                 loading_painted: false,
                 loading_timer_fires: 0,
@@ -4319,6 +4528,8 @@ pub fn run() -> Result<(), String> {
                 ready_at: None,
                 elapsed_secs: None,
                 coverage: None,
+                suggestions: Vec::new(),
+                user_abbreviations,
                 hidden_by_settings: false,
                 hotkey: String::new(),
                 hotkey_error: String::new(),
@@ -4366,8 +4577,13 @@ pub fn run() -> Result<(), String> {
         let related_queries = settings.related_queries;
 
         std::thread::spawn(move || {
-            let open =
-                |root: &PathBuf| Backend::open(root).map(|b| b.with_paragraphs(para_path.clone()).with_related_queries(related_queries));
+            let open = |root: &PathBuf| {
+                Backend::open(root).map(|b| {
+                    let mut b = b.with_paragraphs(para_path.clone()).with_related_queries(related_queries);
+                    b.set_expansion(ktm::abbrev::active());
+                    b
+                })
+            };
             let mut backend: Option<Backend> = None;
             if !pipe_mode {
                 let t = Instant::now();
@@ -4376,6 +4592,10 @@ pub fn run() -> Result<(), String> {
                     let _ = b.warm();
                     let top_topics = b.top_topics(10).into_iter().map(|item| item.term).collect();
                     let _ = tx.send(Reply::TopTopics(top_topics));
+                    if let Some(o) = b.folder_overview() {
+                        let folders = o.folders.into_iter().map(|f| (f.folder, f.doc_count)).collect();
+                        let _ = tx.send(Reply::Overview(o.total_docs, folders));
+                    }
                     PostMessageW(handle as HWND, READY, 0, 0);
                 }
                 PostMessageW(handle as HWND, WARMED, t.elapsed().as_micros() as usize, 0);
@@ -4420,6 +4640,7 @@ pub fn run() -> Result<(), String> {
                     )) => {
                         let picked = Instant::now();
                         // 파일명이 0건이면 색인 상태를 읽어(변경 없음) '없음'과 '못 찾아봄'을 구분한다.
+                        let cancelled = cancel.clone();
                         let report_coverage = |found: usize| {
                             if found == 0 {
                                 let status = ktm::backend::pipe_names_status(&pipe_name);
@@ -4427,12 +4648,26 @@ pub fn run() -> Result<(), String> {
                                     status.as_ref().map_err(String::as_str),
                                 );
                                 let _ = tx.send(Reply::Coverage(g, coverage));
+                                // SEARCHQ3: 파일명 0건일 때만 오타 제안을 묻는다(서비스 30ms 상한). 옛 서비스·오류는 제안 없음.
+                                if !cancelled.load(Ordering::Relaxed) {
+                                    if let Ok(list) = ktm::backend::pipe_names_suggest(&pipe_name, &q, 3) {
+                                        if !list.is_empty() {
+                                            let _ = tx.send(Reply::Suggest(g, list));
+                                            PostMessageW(handle as HWND, READY, 0, 0);
+                                        }
+                                    }
+                                }
                             }
                         };
+                        if let Some(b) = backend.as_mut() {
+                            b.set_expansion(ktm::abbrev::active());
+                        }
                         if tab == Tab::All {
                             // Only the opt-in adapter queues All as one job. The legacy
                             // path continues to queue the original three independent jobs.
                             let date_range = ktm::backend::date_range_for_filter(date_filter, custom_date_range);
+                            // UNIFIED3: 파일명 문법 항목은 위계·본문 단에 낱말로 보내지 않는다.
+                            let content = ktm::backend::unified::content_query(&q);
                             let session = ktm::backend::unified::collect(max_results, &cancel, |kind, top| {
                                 use ktm::backend::unified::{source, Source};
                                 let source = source(kind, related_queries, pipe_mode);
@@ -4446,8 +4681,9 @@ pub fn run() -> Result<(), String> {
                                     return Ok(answer);
                                 }
                                 if source == Source::Names {
-                                    let rows = ktm::backend::unified::fetch_names(&pipe_name, &q, date_range,
-                                        folder.as_deref(), ext.as_deref(), sort, top, ext.is_none())?;
+                                    let rows = ktm::backend::unified::fetch_names_expanded(&pipe_name, &q, date_range,
+                                        folder.as_deref(), ext.as_deref(), sort, top, ext.is_none(),
+                                        ktm::abbrev::active().as_deref())?;
                                     report_coverage(rows.len());
                                     return Ok(Answer { rows,
                                         terms: ktm::backend::unified::query_terms(&q),
@@ -4455,22 +4691,23 @@ pub fn run() -> Result<(), String> {
                                         ..Answer::default() });
                                 }
                                 let hierarchy = kind == tm_state::ResultKind::Hierarchy;
+                                let Some(q) = content.text.as_deref() else { return Ok(Answer::default()) };
                                 if source == Source::ContentPipe && top != 0 {
-                                    let text = ktm::backend::unified::scoped_query(&q, date_range, folder.as_deref(), ext.as_deref(), match_mode);
+                                    let text = ktm::backend::unified::scoped_query(q, date_range, folder.as_deref(), ext.as_deref(), match_mode);
                                     let rows = ktm::backend::pipe_search_limit(&pipe_name, &text, hierarchy, top)?;
                                     return Ok(Answer { rows,
-                                        terms: ktm::backend::unified::query_terms(&q),
-                                        groups: kfind_core::split_semicolon_groups(&q),
+                                        terms: ktm::backend::unified::query_terms(q),
+                                        groups: kfind_core::split_semicolon_groups(q),
                                         ..Answer::default() });
                                 }
                                 if backend.is_none() { backend = Some(open(&root)?); }
                                 if top == 0 {
                                     return backend.as_mut().unwrap().search_snapshot(
-                                        &q, hierarchy, date_range, folder.as_deref(), ext.as_deref(), match_mode,
+                                        q, hierarchy, date_range, folder.as_deref(), ext.as_deref(), match_mode,
                                         Some(cancel.clone()), skip_cloud_network);
                                 }
                                 backend.as_mut().unwrap().search_with_scope_ext_limit_cloud(
-                                    &q, hierarchy, date_range, folder.as_deref(), ext.as_deref(), match_mode,
+                                    q, hierarchy, date_range, folder.as_deref(), ext.as_deref(), match_mode,
                                     top, Some(cancel.clone()), skip_cloud_network,
                                 )
                             }, |snapshot| {
@@ -4493,11 +4730,12 @@ pub fn run() -> Result<(), String> {
                                     report_coverage(answer.rows.len());
                                     return Ok(answer);
                                 }
-                                let rows = ktm::backend::pipe_names_limit(
+                                let rows = ktm::backend::pipe_names_limit_expanded(
                                     &pipe_name,
                                     &q,
                                     sort,
                                     max_results,
+                                    ktm::abbrev::active().as_deref(),
                                 )?;
                                 report_coverage(rows.len());
                                 let terms = if kfind_core::name_syntax::uses_name_syntax(&q) {
@@ -4583,11 +4821,12 @@ pub fn run() -> Result<(), String> {
                                 return Ok(Vec::new());
                             }
                             if tab == Tab::Names {
-                                return ktm::backend::pipe_names_limit(
+                                return ktm::backend::pipe_names_limit_expanded(
                                     &pipe_name,
                                     &q,
                                     sort,
                                     max_results.min(ktm::export::EXPORT_LIMIT),
+                                    ktm::abbrev::active().as_deref(),
                                 );
                             }
                             if pipe_mode {

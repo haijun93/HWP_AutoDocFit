@@ -11,7 +11,7 @@
 | 최신 베타(현재 1.72 Beta 15) | ✅ 지원 |
 | 그 이전 베타·알파 | ❌ 지원하지 않음(최신 버전으로 업데이트) |
 
-최신 버전: [GitLab 릴리스](https://gitlab.aigov.go.kr/haijun93/hwp_autodocfit/-/releases/permalink/latest) · [GitHub 릴리스](https://github.com/haijun93/hwp-auto-docfit/releases/latest)
+최신 버전: [GitHub 릴리스](https://github.com/haijun93/hwp-auto-docfit/releases/latest)
 
 ## 취약점 신고 방법
 

@@ -306,6 +306,21 @@ void main() {
     expect(_text(tester, 'tm-unified-totals'), startsWith('확인한 결과 · 파일명 1'));
   });
 
+  testWidgets('문법 항목을 파일명에만 적용했으면 그 안내를 보인다(UNIFIED3)', (tester) async {
+    const note = '검색 문법(*·(a|b)·size:·dm:)은 파일명에만 적용했습니다. 남은 낱말이 없어 위계·본문은 찾지 않았습니다.';
+    final api = _Api(unified: true)
+      ..polls = [
+        {..._page([_first.first], totals: [1, 0, 0]), 'syntax_note': note},
+      ];
+    await _pumpScreen(tester, api);
+    await _type(tester, '*.hwpx');
+    expect(_text(tester, 'tm-unified-syntax-note'), note);
+    // 안내가 없는 응답에서는 줄도 없다.
+    api.polls = [_page(_first)];
+    await _type(tester, '예산');
+    expect(find.byKey(const ValueKey('tm-unified-syntax-note')), findsNothing);
+  });
+
   testWidgets('시작 실패는 0건이 아니라 검색 못함이다', (tester) async {
     final api = _Api(unified: true)
       ..startResponse = {'ok': false, 'message': '조사 폴더를 추가한 뒤 검색해 주세요.'};

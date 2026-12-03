@@ -74,7 +74,13 @@ pub unsafe fn unified_measure(h: HWND, output: &std::path::Path) -> Result<(), S
         show(h);
         let _ = pump_until(250, || false);
         let mut queries = Vec::new();
-        for query in ["예산집행", "2026; 공사 계약"] {
+        // UNIFIED3: 질의 종류별 측정. 줄마다 질의 하나(없으면 기존 두 질의).
+        let list: Vec<String> = std::env::var("KTM_MEASURE_QUERIES").ok()
+            .map(|v| v.lines().map(str::trim).filter(|q| !q.is_empty()).map(str::to_owned).collect())
+            .filter(|v: &Vec<String>| !v.is_empty())
+            .unwrap_or_else(|| vec!["예산집행".into(), "2026; 공사 계약".into()]);
+        for query in &list {
+            let query = query.as_str();
             let start = Instant::now();
             edit(|u| u.probe_input = Some(start));
             SetWindowTextW(with(|u| u.edit), wide(query).as_ptr());
