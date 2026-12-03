@@ -64,6 +64,29 @@ class OutlinerServiceTest(unittest.TestCase):
                 self.assertEqual(sent['args']['text'], 'x')
                 self.assertNotIn('operation', sent['args'])
 
+    def test_document_travels_once_and_slim_reaches_the_engine(self):
+        """OUTPERF1: 편집 명령의 문서 글은 `document` 로 한 번만 보내고, 화면의 `slim` 요청은 불러오기에도 전한다."""
+        with tempfile.TemporaryDirectory() as folder:
+            executable = Path(folder) / 'engine.exe'
+            executable.touch()
+            class Completed:
+                returncode = 0
+                stdout = json.dumps({'ok': True, 'result': {'markdown': '- x\n', 'document': {'blocks': []}}})
+            runner = unittest.mock.Mock(return_value=Completed())
+            service = OutlinerService(folder, executable=executable, runner=runner)
+            sent = lambda: json.loads(runner.call_args.kwargs['input'])
+            service.execute({'action': 'key', 'operation': 'enter', 'page': 'Home', 'markdown': '- a\n',
+                             'block': 0, 'slim': True})
+            self.assertEqual(sent()['document'], '- a\n')
+            self.assertNotIn('markdown', sent()['args'])
+            self.assertIs(sent()['args']['slim'], True)
+            for payload in ({'action': 'load', 'page': 'Home'}, {'action': 'create', 'page': 'New'}):
+                service.execute({**payload, 'slim': True})
+                self.assertEqual(sent()['op'], 'load')
+                self.assertIs(sent()['args']['slim'], True)
+            service.execute({'action': 'load', 'page': 'Home'})
+            self.assertNotIn('slim', sent()['args'])
+
 
 class FakeSettings:
     def __init__(self):
