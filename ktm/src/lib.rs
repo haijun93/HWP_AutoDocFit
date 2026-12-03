@@ -1,3 +1,4 @@
+pub mod abbrev;
 pub mod backend;
 pub mod actions;
 pub mod app_host;

@@ -21,6 +21,10 @@ memchr = "2.8"
 unicode-normalization = "=0.1.26"
 
 # 측정 도구(examples/kc1_bench.rs)의 메모리 측정용. 라이브러리에는 들어가지 않는다.
+# SEARCHQ3 공용 사례표(tests/fixtures/query_expand_cases.json) 읽기. 라이브러리에는 들어가지 않는다.
+[dev-dependencies]
+serde_json = "1"
+
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 

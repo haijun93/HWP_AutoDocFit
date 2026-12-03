@@ -483,6 +483,31 @@ impl NamesService {
         }))
     }
 
+    /// SEARCHQ3: 0건 질의의 오타 제안. 질의와 같은 제외 폴더(SID)·문법 안내를 쓰고, 30ms·확인 이름 수 상한 안에서 답한다.
+    pub fn suggest(&self, sid: &str, text: &str, limit: usize, cancel: Arc<AtomicBool>) -> Result<Value> {
+        let started = Instant::now();
+        if text.len() > 4096 {
+            return Err("query too long".into());
+        }
+        if !(1..=3).contains(&limit) {
+            return Err("limit must be 1..3".into());
+        }
+        if let Some(e) = parse_groups(text).iter().find_map(|g| g.error.clone()) {
+            return Err(e.into());
+        }
+        let g = self.names.read().map_err(|_| "names poisoned")?;
+        let Some(names) = g.as_ref() else {
+            drop(g);
+            return Err(format!("names index unavailable ({})", self.state().name()).into());
+        };
+        let deny = self.deny_for(sid, names);
+        let opts = kfind_names::suggest::SuggestOptions { max: limit, cancel: Some(cancel), ..Default::default() };
+        let s = kfind_names::suggest::suggest(&names.view(), text, &deny, &opts);
+        let items: Vec<Value> = s.items.iter().map(|x| json!({"text":x.text,"from":x.from,"to":x.to,"count":x.count})).collect();
+        Ok(json!({"generation": names.generation(), "suggestions": items, "partial": s.partial,
+            "ms": started.elapsed().as_secs_f64() * 1000.0}))
+    }
+
     /// Separate optional command; the existing names_query contract is unchanged.
     pub fn query_related(&self, sid: &str, text: &str, limit: usize, cancel: Arc<AtomicBool>) -> Result<Value> {
         self.related_inner(sid, text, limit.min(MAX_LIMIT), cancel)

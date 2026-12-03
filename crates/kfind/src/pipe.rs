@@ -116,6 +116,13 @@ pub enum Request {
         #[serde(default = "default_true")]
         hidden: bool,
     },
+    /// SEARCHQ3: 0건 질의의 오타 제안('이것을 찾으셨나요?'). 결과를 바꾸지 않고 고친 질의 글 1~3개만 돌려준다.
+    NamesSuggest {
+        id: u64,
+        text: String,
+        #[serde(default = "default_suggest_limit")]
+        limit: usize,
+    },
     /// Document/photo view: return every indexed file matching extensions and excluded paths.
     NamesList {
         extensions: Vec<String>,
@@ -171,6 +178,9 @@ fn default_names_limit() -> usize {
     100
 }
 fn default_names_list_limit() -> usize { 10_000 }
+fn default_suggest_limit() -> usize {
+    3
+}
 fn default_true() -> bool {
     true
 }
@@ -622,6 +632,12 @@ impl Handler {
                 let mut r = self
                     .names
                     .query(sid, &text, limit, sort.as_deref(), hidden, flag)?;
+                r["id"] = json!(id);
+                Ok(r)
+            }
+            Request::NamesSuggest { id, text, limit } => {
+                let (_lease, flag) = self.lease(sid, id)?;
+                let mut r = self.names.suggest(sid, &text, limit, flag)?;
                 r["id"] = json!(id);
                 Ok(r)
             }

@@ -264,11 +264,63 @@ pub fn fetch_names(
     top: usize,
     folders: bool,
 ) -> Result<Vec<Row>> {
+    fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &|t: &str| t.to_owned())
+}
+
+/// SEARCHQ3: `fetch_names`에 질의 넓히기를 더한 것. 서비스에 보낼 글(사용자 질의를 이름 문법으로 바꾼 뒤)의 보통 낱말
+/// 가운데 약어는 늘 `(약어|본딧말)`로 보내고(`synonyms`가 None이면 안 함), 결과가 `FEW_RESULTS`건 미만이고 한자·영문
+/// 혼용 갈래가 있으면 갈래를 넣은 질의를 한 번 더 보내 **새로 나온 것만 뒤에** 붙인다. 옛 서비스가 `(a|b)`를 모르면
+/// 원래 질의로 돌아간다. 약어·갈래가 없는 질의는 `fetch_names`와 같은 요청 하나다.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_names_expanded(
+    pipe: &str,
+    query: &str,
+    dates: Option<(i64, i64)>,
+    folder: Option<&str>,
+    ext: Option<&str>,
+    sort: &str,
+    top: usize,
+    folders: bool,
+    synonyms: Option<&kfind_core::expand::Synonyms>,
+) -> Result<Vec<Row>> {
+    use kfind_core::expand::{FEW_RESULTS, append_new, names_plan, variant_expansions};
+    let abbreviated = |t: &str| names_plan(t, synonyms, false).text;
+    let mut rows = match fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &abbreviated) {
+        Err(e) if synonyms.is_some() && e == kfind_core::name_syntax::OUTDATED_SERVICE => {
+            fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &|t: &str| t.to_owned())?
+        }
+        r => r?,
+    };
+    if rows.len() < FEW_RESULTS && !variant_expansions(query).is_empty() {
+        let widened = |t: &str| {
+            let plan = names_plan(t, synonyms, true);
+            plan.variant_text.unwrap_or(plan.text)
+        };
+        if let Ok(more) = fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &widened) {
+            append_new(&mut rows, more, |r| path_key(&r.path), top);
+        }
+    }
+    Ok(rows)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fetch_names_with(
+    pipe: &str,
+    query: &str,
+    dates: Option<(i64, i64)>,
+    folder: Option<&str>,
+    ext: Option<&str>,
+    sort: &str,
+    top: usize,
+    folders: bool,
+    widen: &dyn Fn(&str) -> String,
+) -> Result<Vec<Row>> {
     let ask = |text: &str| -> Result<Vec<Row>> {
+        let text = widen(text);
         if top == 0 {
-            Ok(super::pipe_names_snapshot(pipe, text, sort, false)?.rows)
+            Ok(super::pipe_names_snapshot(pipe, &text, sort, false)?.rows)
         } else {
-            super::pipe_names_limit(pipe, text, sort, top)
+            super::pipe_names_limit(pipe, &text, sort, top)
         }
     };
     let mut rows = Vec::new();
