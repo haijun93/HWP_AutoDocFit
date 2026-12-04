@@ -4,7 +4,9 @@
 ``tests/fixtures/name_query_cases.json``을 함께 고친다.
 
 확장 문법(와일드카드·``a|b``·``size:``·``dm:``·``ext:``·``path:``·따옴표 등)이 없는 입력은 전처럼 공백으로 나눈
-낱말을 글자 그대로 찾는다. ``-낱말``·``!낱말``은 확장 문법이 없어도 그 낱말이 이름에 든 항목을 뺀다(QMINUS1,
+낱말로 찾는다. 낱말은 색인 서비스와 같은 비교형(NFC·casefold 뒤 글자·숫자만)끼리 견주므로 띄어쓰기·괄호·밑줄이
+달라도 맞는다(SEARCHDEC1: ``주민참여예산편성`` → ``주민참여예산 편성 보고``, ``기본계획案`` → ``기본계획(案)``).
+글자·숫자가 없는 낱말(``&``)만 글자 그대로 찾는다. ``-낱말``·``!낱말``은 확장 문법이 없어도 그 낱말이 이름에 든 항목을 뺀다(QMINUS1,
 퀵몽땅검색과 같은 뜻). ``-``·``!`` 하나만 있는 낱말은 같은 묶음에 다른 이름 낱말·제외 낱말이 있으면 입력 중인
 연산자로 보고 무시하고, 없으면 그 글자를 찾는다(SYMQUERY1).
 
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import copy
 from datetime import date, datetime, timedelta
+import functools
 import math
 import re
 import unicodedata
@@ -45,6 +48,21 @@ class _Error(Exception):
 
 def _fold(text):
     return unicodedata.normalize("NFC", text).casefold()
+
+
+@functools.lru_cache(maxsize=256)
+def _loose(word):
+    """낱말 → 이름에서 찾을 정규식(SEARCHDEC1). 색인 서비스(``kfind_core::fold``)처럼 비교형(NFC·casefold 뒤
+    글자·숫자만)끼리 부분 일치한다: 낱말의 글자·숫자 사이에 이름의 공백·기호(``[\\W_]``)가 끼어도 맞다.
+    이름마다 비교형을 따로 만들지 않아도 된다. 글자·숫자가 없는 낱말(``&``·``-``)은 None(글자 그대로 찾는다)."""
+    form = korean_query.compact(word)
+    return re.compile(r"[\W_]*".join(map(re.escape, form))) if form else None
+
+
+def _word_in(word, text):
+    """``word``·``text``는 NFC·casefold. 비교형 일치, 기호뿐인 낱말은 글자 그대로."""
+    pattern = _loose(word)
+    return word in text if pattern is None else pattern.search(text) is not None
 
 
 # 낱말은 (글자, 따옴표 안인가) 목록이다.
@@ -253,7 +271,7 @@ class _Term:
             "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in self.text), re.S) if wild else None
 
     def __call__(self, name):
-        return bool(self.pattern.fullmatch(name)) if self.wild else self.text in name
+        return bool(self.pattern.fullmatch(name)) if self.wild else _word_in(self.text, name)
 
 
 class NameQuery:
@@ -275,15 +293,29 @@ class NameQuery:
         self.plain_excluded = False  # 해석 중에만: 이 묶음에 낱말 제외(`-낱말`)가 있다
         self.needs_syntax = False   # 옛 색인 서비스의 답을 믿을 수 없다
 
+    def _word_tests(self):
+        """낱말마다 '이름에 있는가' 판정 함수(질의마다 한 번 만든다. 이름이 많을 때 낱말마다 다시 찾지 않게)."""
+        key = tuple(self.words)
+        cached = self.__dict__.get("_tests")
+        if cached is None or cached[0] != key:
+            tests = []
+            for word in key:
+                pattern = _loose(word)
+                # 기호뿐인 낱말은 글자 그대로(`a in b` == `b.__contains__(a)`).
+                tests.append(pattern.search if pattern is not None else (lambda text, w=word: w in text))
+            cached = self.__dict__["_tests"] = (key, tests)
+        return cached[1]
+
     @property
     def searchable(self):
         return not self.error and bool(self.words or self.initials or self.excludes or self.any or self.paths
                                        or self.exts or self.size or self.modified or self.kind)
 
     def matches_name(self, name, *, is_dir, parent=""):
-        """이름·확장자·종류·경로 조건. ``name``은 NFC·casefold."""
-        if not all(word in name for word in self.words):
-            return False
+        """이름·확장자·종류·경로 조건. ``name``은 NFC·casefold. 낱말은 비교형으로 견준다(SEARCHDEC1)."""
+        for found in self._word_tests():
+            if not found(name):
+                return False
         if any(term(name) for term in self.excludes):
             return False
         if self.initials:
@@ -302,7 +334,7 @@ class NameQuery:
             return False
         if self.paths:
             folders = [_fold(part) for part in re.split(r"[\\/]", parent) if part]
-            if not all(any(word in folder for folder in folders) for word in self.paths):
+            if not all(any(_word_in(word, folder) for folder in folders) for word in self.paths):
                 return False
         return True
 

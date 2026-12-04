@@ -206,7 +206,7 @@ class TimemachineService:
     def _defaults(cls):
         return {"roots": default_roots(), "time_mode": "max", "enabled": False, "extensions": list(DEFAULT_EXTENSIONS), "rust_content_index": True,
                 "search_engine": "kfind",
-                "search_backend_mode": "sqlite", "unified_view": False,
+                "search_backend_mode": "sqlite", "unified_view": True,
                 "idle_indexing": True, "idle_seconds": DEFAULT_IDLE_SECONDS}
 
     def _search_engine(self):
@@ -947,7 +947,9 @@ class TimemachineService:
                     **({"realtime_index": True} if realtime else {}),
                     "roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                     "search_engine": engine, "rust_content_index": rust_content_index,
-                    "unified_view": data.get("unified_view") is True, **cls._idle_values(data, defaults)}
+                    # SEARCHDEC1: 저장한 값(끔·켬)은 그대로, 없거나 형이 틀리면 새 기본(켬).
+                    "unified_view": data["unified_view"] if type(data.get("unified_view")) is bool
+                    else defaults["unified_view"], **cls._idle_values(data, defaults)}
         return settings, not bad
 
     @staticmethod
@@ -1557,6 +1559,14 @@ class TimemachineService:
             seen_paths=[item["path"] for item in items if item.get("path")], limit=limit)
         return file_name_index.merge(items, rows, limit)
 
+    def _unified_available(self):
+        check = getattr(self.unified_host, "available", None)
+        try:
+            return bool(check()) if callable(check) else True
+        except Exception:  # 확인 실패는 '없음'으로 본다(3탭으로 연다).
+            logging.getLogger(__name__).debug("통합 검색 프로그램 확인 실패", exc_info=True)
+            return False
+
     def _unified(self, action, payload):
         """통합 보기(파일명 > 위계 > 본문). 기존 3탭의 검색·설정에는 영향을 주지 않는다."""
         if action == "unified_view_set":
@@ -1636,8 +1646,12 @@ class TimemachineService:
         if action == "status":
             return self._status()
         if action == "settings_get" or (action == "settings" and not payload):
+            # SEARCHDEC1: 통합 보기가 기본 켬이어도 통합 검색 프로그램(ktm.exe)이 없거나 예전 판이면 화면은 기존 3탭으로
+            # 연다. 저장한 값은 바꾸지 않는다(프로그램이 갖춰지면 다시 통합 보기).
+            available = self._unified_available()
             return {"ok": True, "settings": dict(self._settings, roots=list(self._settings["roots"]), search_engine=self._search_engine(),
-                                                 **self._offline_status())}
+                                                 unified_view=bool(self._settings.get("unified_view", True)) and available,
+                                                 unified_available=available, **self._offline_status())}
         if action in ("settings_set", "settings"):
             roots = self._validate_roots(payload.get("roots"),
                                          {self._root_key(root) for root in self._settings["roots"]})
@@ -1653,7 +1667,7 @@ class TimemachineService:
             settings = {"roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                         "search_engine": payload.get("search_engine", self._search_engine()),
                         "rust_content_index": rust_content_index, "idle_indexing": idle_enabled,
-                        "idle_seconds": idle_seconds, "unified_view": self._settings.get("unified_view", False)}
+                        "idle_seconds": idle_seconds, "unified_view": self._settings.get("unified_view", True)}
             if settings["search_engine"] not in {"legacy", "kfind", "shadow"}:
                 raise ValueError("검색 엔진을 확인해 주세요.")
             # 보내지 않으면 지금 목록을 지킨다. 비어 있으면 키를 두지 않는다(기본 없음).

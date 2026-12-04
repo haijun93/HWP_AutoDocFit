@@ -755,9 +755,36 @@ pub fn collect_with(
     limit: usize,
     cancel: &AtomicBool,
     keep_lower_without_names: bool,
+    fetch: impl FnMut(ResultKind, usize) -> Result<Answer>,
+    publish: impl FnMut(Snapshot),
+) -> Result<Session> {
+    collect_opts(limit, cancel, CollectOptions { keep_lower_without_names, names_first: false }, fetch, publish)
+}
+
+/// 통합 수집 방식.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CollectOptions {
+    /// 파일명 원천이 실패해도 위계·본문을 찾아 보인다(세션은 `Incomplete`, 사유는 `errors`).
+    pub keep_lower_without_names: bool,
+    /// SEARCHDEC1 '파일명 먼저': 파일명 전수 결과가 있으면 거기서 끝내고(위계·본문을 묻지 않음),
+    /// 0건이거나 실패했을 때만 위계·본문을 이어 찾는다.
+    pub names_first: bool,
+}
+
+/// SEARCHDEC1: 퀵몽땅검색 창의 수집 방식. 통합 보기가 기본 켬이 되면서 창도 앱 통합 보기처럼 파일명 원천이
+/// 실패해도(옛 서비스·서비스 없음·색인 준비 중) 위계·본문을 보인다. `filename_first`는 '기본 검색 모드: 파일명'.
+pub fn window_options(filename_first: bool) -> CollectOptions {
+    CollectOptions { keep_lower_without_names: true, names_first: filename_first }
+}
+
+pub fn collect_opts(
+    limit: usize,
+    cancel: &AtomicBool,
+    options: CollectOptions,
     mut fetch: impl FnMut(ResultKind, usize) -> Result<Answer>,
     mut publish: impl FnMut(Snapshot),
 ) -> Result<Session> {
+    let CollectOptions { keep_lower_without_names, names_first } = options;
     let check = || {
         if cancel.load(Ordering::Relaxed) {
             Err("검색 취소".to_owned())
@@ -791,6 +818,8 @@ pub fn collect_with(
                 if kind == ResultKind::Hierarchy {
                     answer.rows.retain(|row| row.level < BODY_LEVEL);
                 }
+                // 파일명 먼저: 이름에 있으면 거기서 끝낸다(위계·본문을 찾지 않아 첫 화면 비용이 늘지 않는다).
+                stop = names_first && kind == ResultKind::Names && !answer.rows.is_empty();
                 batches.push((kind, answer))
             }
             Err(error) => {
@@ -806,7 +835,7 @@ pub fn collect_with(
         check()?;
         // 파일명 첫 화면은 이미 발행했다. 다음 위계 스냅샷에 전수 이름을 반영해
         // 같은 첫 페이지를 한 번 더 그리는 비용을 피한다.
-        if kind == ResultKind::Names && provisional.is_some() && errors.is_empty() {
+        if kind == ResultKind::Names && provisional.is_some() && errors.is_empty() && !stop {
             continue;
         }
         // 첫 화면만 복사한다. 전수 응답 복제는 하지 않는다.
@@ -1042,13 +1071,19 @@ mod tests {
     }
 
     #[test]
-    fn old_settings_stay_disabled_and_flag_roundtrips() {
-        let mut settings: crate::settings::Settings = serde_json::from_str("{}").unwrap();
-        assert!(!settings.unified_search);
-        settings.unified_search = true;
-        let decoded: crate::settings::Settings =
-            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
-        assert!(decoded.unified_search);
+    // SEARCHDEC1: 기본값이 켬으로 바뀌었다(사용자 결정 2026-12-04). 전에는 빈 설정이 끔인지 고정했다.
+    // 이제 빈 설정은 켬, 끔으로 고른 값과 켬으로 고른 값이 모두 저장·읽기 뒤에 남는지 본다.
+    #[test]
+    fn empty_settings_default_on_and_both_choices_roundtrip() {
+        let settings: crate::settings::Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.unified_search);
+        for on in [false, true] {
+            let mut settings = settings.clone();
+            settings.choose_unified_search(on);
+            let decoded: crate::settings::Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(decoded.unified_search, on);
+        }
     }
 
     #[test]
