@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "about": "BENCHEV2 질의 묶음. kfind=몽땅검색 파일명 질의, everything=같은 뜻의 Everything 질의(null 이면 그쪽은 '해당 없음'). 합성 말뭉치(scripts/searchq1_corpus.py --scale)의 낱말로 만들었다.",
+  "queries": [
+    {"id": "q01", "kind": "한 낱말(흔함)", "kfind": "보고서", "everything": "보고서"},
+    {"id": "q02", "kind": "한 낱말(드묾)", "kfind": "무더위쉼터", "everything": "무더위쉼터"},
+    {"id": "q03", "kind": "여러 낱말", "kfind": "예산 집행 보고서", "everything": "예산 집행 보고서"},
+    {"id": "q04", "kind": "여러 낱말", "kfind": "도시재생 계획", "everything": "도시재생 계획"},
+    {"id": "q05", "kind": "붙여 쓴 말(이름은 띄어 씀)", "kfind": "예산집행", "everything": "예산집행"},
+    {"id": "q06", "kind": "확장자", "kfind": "ext:hwpx", "everything": "ext:hwpx"},
+    {"id": "q07", "kind": "확장자+낱말", "kfind": "회의록 ext:hwp", "everything": "회의록 ext:hwp"},
+    {"id": "q08", "kind": "초성", "kfind": "ㅁㄷㅇㅅㅌ", "everything": null, "na": "Everything 에 초성 검색 문법이 없음"},
+    {"id": "q09", "kind": "조사", "kfind": "무더위쉼터를", "everything": null, "na": "Everything 은 조사를 떼지 않음(글자 그대로 비교)"},
+    {"id": "q10", "kind": "한자", "kfind": "案", "everything": "案"},
+    {"id": "q11", "kind": "영문", "kfind": "report", "everything": "report"},
+    {"id": "q12", "kind": "제외(-낱말)", "kfind": "보고서 -최종", "everything": "보고서 !최종", "note": "Everything 은 제외가 '!' ('-'는 글자)"},
+    {"id": "q13", "kind": "와일드카드", "kfind": "2026*.hwp", "everything": "2026*.hwp"},
+    {"id": "q14", "kind": "폴더 이름", "kfind": "folder: 복지정책과", "everything": "folder:복지정책과", "note": "몽땅검색은 'folder:복지정책과'(붙여 씀)를 문법 안내 오류로 거절하고 'folder: 복지정책과'만 받는다. Everything 은 둘 다 받는다"},
+    {"id": "q15", "kind": "경로 조건", "kfind": "복지정책과\\회의록", "everything": "복지정책과\\ 회의록", "note": "몽땅검색 a\\b = 조상 폴더가 a 를 품고 이름이 b 를 품음. Everything 은 '\\'가 든 낱말을 전체 경로에 맞춤"},
+    {"id": "q16", "kind": "크기 조건", "kfind": "size:>100kb", "everything": "size:>100kb"},
+    {"id": "q17", "kind": "날짜 조건", "kfind": "dm:2025", "everything": "dm:2025"},
+    {"id": "q18", "kind": "크기+낱말", "kfind": "보고서 size:<1kb", "everything": "보고서 size:<1kb", "note": "같은 글이 뜻이 다르다: Everything 은 KB 로 올림해 비교(0KB 만), 몽땅검색은 1024바이트 미만"},
+    {"id": "q18b", "kind": "크기+낱말(바이트)", "kfind": "보고서 size:<1024", "everything": "보고서 size:<1024"},
+    {"id": "q19", "kind": "또는(|)", "kfind": "회의록|집계표", "everything": "회의록|집계표"},
+    {"id": "q20", "kind": "결과 많음(숫자)", "kfind": "2026", "everything": "2026"},
+    {"id": "q21", "kind": "0건", "kfind": "존재하지않는이름zq", "everything": "존재하지않는이름zq"},
+    {"id": "q22", "kind": "정규식(Everything 전용)", "kfind": null, "everything": "regex:^Report_2025_", "na_kfind": "몽땅검색 파일명 검색에 regex: 문법 없음(안내 오류를 돌려줌)"}
+  ]
+}
