@@ -231,18 +231,82 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual((host.available(), host.available()), (want, want), exe)
         self.assertEqual(checks, ["old.exe", "new.exe"])
 
-    def test_saved_files_keep_their_value_and_files_without_it_get_the_new_default(self):
-        """SEARCHDEC1: 저장 값이 있으면(끔·켬) 그대로, 없거나 형이 틀리면 새 기본(켬). 다른 값은 잃지 않는다."""
+    def test_only_values_the_user_chose_are_kept_and_old_auto_saved_values_get_the_new_default(self):
+        """SEARCHDEC2(사용자 승인 2026-12-05): 칩에서 직접 고른 값(``unified_view_user_set``)만 존중한다.
+
+        예전 판은 설정을 저장할 때마다 ``unified_view: false``를 자동으로 함께 썼으므로, 표시가 없는 파일의 값은
+        사용자가 고른 것이 아니라고 보고 새 기본(켬)으로 읽는다. SEARCHDEC1에서는 표시 없는 false도 끔으로 남겼다.
+        """
         path = self.service.settings_path
         base = json.loads(path.read_text(encoding="utf-8"))
-        for stored, want in ((False, False), (True, True), (None, True), ("yes", True)):
-            data = {key: value for key, value in base.items() if key != "unified_view"}
+        cases = (  # (unified_view, unified_view_user_set, 기대)
+            (False, None, True),    # 옛 설정: false 만 있음 → 켬
+            (True, None, True),
+            (None, None, True),     # 값도 표시도 없음
+            ("yes", None, True),
+            (False, True, False),   # 사용자가 직접 끔 → 끔 유지
+            (True, True, True),     # 사용자가 직접 켬 → 켬
+            (None, True, True),     # 표시만 있고 값이 없거나 틀림 → 기본
+            ("no", True, True),
+            (False, False, True),   # 표시가 거짓이면 고르지 않은 것
+            (False, "yes", True),   # 표시의 형이 틀리면 고르지 않은 것
+        )
+        for stored, chosen, want in cases:
+            data = {key: value for key, value in base.items() if key not in ("unified_view", "unified_view_user_set")}
             if stored is not None:
                 data["unified_view"] = stored
+            if chosen is not None:
+                data["unified_view_user_set"] = chosen
             path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            label = (stored, chosen)
             loaded = self.service._load_settings()
-            self.assertEqual(loaded["unified_view"], want, stored)
-            self.assertEqual(loaded["roots"], [str(self.root)], stored)
+            self.assertEqual(loaded["unified_view"], want, label)
+            self.assertEqual(loaded["roots"], [str(self.root)], label)
+            self.assertEqual(TimemachineService.read_settings_file(path)["unified_view"], want, label)
+            # 형이 틀린 값은 '온전하지 않음'으로 세지 않는다(실시간 색인 상주 작업이 설정을 버리지 않게).
+            self.assertIsNotNone(TimemachineService.read_settings_file(path), label)
+
+    def test_old_auto_saved_false_turns_on_for_a_restarted_app_and_stays_on_after_other_saves(self):
+        """옛 설정 파일(false 만 있음)로 앱을 다시 열면 켬이고, 다른 설정을 저장해도 '직접 고름'이 생기지 않는다."""
+        path = self.service.settings_path
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data.pop("unified_view_user_set", None)
+        data["unified_view"] = False
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        service = self.make(Path(self.temp.name))
+        self.addCleanup(service.close)
+        self.assertTrue(service.command("settings_get")["settings"]["unified_view"])
+        settings = service.command("settings_get")["settings"]
+        self.assertTrue(service.command("settings_set", {key: settings[key] for key in ("roots", "time_mode", "enabled")})["ok"])
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        self.assertNotIn("unified_view_user_set", saved, "칩을 누르지 않았으면 '직접 고름'으로 쓰지 않는다")
+        self.assertTrue(service._load_settings()["unified_view"])
+
+    def test_choice_from_the_chip_is_marked_and_survives_restart_and_other_saves(self):
+        """칩(``unified_view_set``)으로 끄면 표시가 붙어 앱을 다시 열어도, 다른 설정을 저장해도 끔이다. 켬도 같다."""
+        path = self.service.settings_path
+        for enabled in (False, True, False):
+            self.assertTrue(self.service.command("unified_view_set", {"enabled": enabled})["ok"])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((saved["unified_view"], saved.get("unified_view_user_set")), (enabled, True), enabled)
+            settings = self.service.command("settings_get")["settings"]
+            self.service.command("settings_set", {key: settings[key] for key in ("roots", "time_mode", "enabled")})
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((saved["unified_view"], saved.get("unified_view_user_set")), (enabled, True), enabled)
+            again = self.make(Path(self.temp.name))
+            self.addCleanup(again.close)
+            self.assertEqual(again.command("settings_get")["settings"]["unified_view"], enabled, enabled)
+
+    def test_missing_or_deleted_settings_file_means_on(self):
+        """설정이 없거나(새 설치) 지워 초기화하면 켬. 읽지 못하는 파일도 기본(켬)."""
+        path = self.service.settings_path
+        self.assertTrue(self.service.command("unified_view_set", {"enabled": False})["ok"])
+        path.unlink()
+        fresh = self.make(Path(self.temp.name))
+        self.addCleanup(fresh.close)
+        self.assertTrue(fresh.command("settings_get")["settings"]["unified_view"])
+        path.write_text("{망가진", encoding="utf-8")
+        self.assertTrue(self.service._load_settings()["unified_view"])
 
     def test_start_scopes_roots_kinds_dates_and_related_query(self):
         start = time.mktime((2026, 3, 1, 0, 0, 0, 0, 0, -1))
