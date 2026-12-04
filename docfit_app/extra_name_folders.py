@@ -469,7 +469,8 @@ class ExtraNameFolders:
                query=None):
         """메모리의 목록에서 이름에 낱말이 모두 든 항목. 디스크를 건드리지 않는다.
 
-        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)가 확장 문법이거나 제외 낱말이 있으면 그 조건으로 거른다.
+        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)를 주면 낱말을 포함한 모든 조건을 그 해석으로
+        거른다(비교형 일치, SEARCHDEC1). 주지 않으면 낱말을 글자 그대로 찾는다.
         반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
         """
         # 확장 문법이 아니어도 `-낱말` 제외가 있으면 그 조건으로 거른다(QMINUS1).
@@ -483,9 +484,11 @@ class ExtraNameFolders:
         found = []
         for _, entries, offline in self._snapshot():
             for folded, raw, parent, is_dir, size, mtime in entries:
-                if first not in folded or (others and not all(word in folded for word in others)):
-                    continue
-                if extended and not query.matches(folded, is_dir=is_dir, size=size, mtime=mtime, parent=parent):
+                if query is not None:
+                    # SEARCHDEC1: 낱말도 해석한 질의로 견준다(색인 서비스와 같은 비교형: 띄어쓰기·기호 무시).
+                    if not query.matches(folded, is_dir=is_dir, size=size, mtime=mtime, parent=parent):
+                        continue
+                elif first not in folded or (others and not all(word in folded for word in others)):
                     continue
                 if is_dir:
                     if kinds:

@@ -158,6 +158,55 @@ pub fn suggestion_title() -> &'static str {
     "이것을 찾으셨나요?"
 }
 
+#[cfg(test)]
+mod searchdec1_tests {
+    use super::*;
+
+    fn facts(found: usize, pending: bool) -> Facts<'static> {
+        Facts { phase: if found > 0 { Phase::Results } else { Phase::Searching }, pending, error: None, found,
+            visible: found, hidden_by_settings: false, coverage: None, scoped: false }
+    }
+
+    /// 순서: ① 파일명 결과가 있으면 파일명만(안내 없음) ② 파일명 0건·내용 결과 있음 → 요약 줄 안내, 제안 없음
+    /// ③ 내용도 0건 → '검색 결과가 없습니다'와 '이것을 찾으셨나요?' 제안.
+    #[test]
+    fn names_fallback_note_and_suggestions_do_not_overlap() {
+        // ① 파일명 결과가 있다.
+        assert_eq!(names_fallback_note(true, facts(3, false), true), None);
+        // ② 파일명 0건, 위계·본문 결과 2건.
+        let f = facts(2, false);
+        assert_eq!(names_fallback_note(true, f, false), Some(NAMES_FALLBACK_NOTE));
+        assert_eq!(NAMES_FALLBACK_NOTE, "이름에는 없어 내용에서 찾았어요");
+        assert!(!show_suggestions(f));
+        // 아직 찾는 중이면 안내하지 않는다(파일명이 늦게 올 수 있다).
+        assert_eq!(names_fallback_note(true, facts(2, true), false), None);
+        // 통합 보기(켬)에서는 단 표시가 이미 알려 주므로 안내하지 않는다.
+        assert_eq!(names_fallback_note(false, f, false), None);
+        // ③ 모두 0건.
+        let mut none = facts(0, false);
+        none.phase = Phase::Results;
+        assert_eq!(names_fallback_note(true, none, false), None);
+        assert!(show_suggestions(none));
+        // 실패(0건)는 제안하지 않는다.
+        none.error = Some("검색 서비스에 연결할 수 없습니다");
+        assert!(!show_suggestions(none));
+    }
+}
+
+/// SEARCHDEC1: 파일명에는 없어 위계·본문에서 찾았을 때 결과 위 요약 줄에 붙이는 쉬운 말.
+pub const NAMES_FALLBACK_NOTE: &str = "이름에는 없어 내용에서 찾았어요";
+
+/// SEARCHDEC1: '파일명 먼저' 모드·통합을 끈 창에서, 모든 구간이 끝났고 결과가 있는데 파일명 결과가 하나도 없으면
+/// 안내한다(`enabled`가 거짓이면 통합 보기라 단 표시로 충분). 결과가 0건이면 안내 대신 0건 안내·오타 제안이 나온다.
+pub fn names_fallback_note(enabled: bool, f: Facts, names_found: bool) -> Option<&'static str> {
+    (enabled && searched(f.phase) && !f.pending && f.found > 0 && !names_found).then_some(NAMES_FALLBACK_NOTE)
+}
+
+/// SEARCHQ3·SEARCHDEC1: '이것을 찾으셨나요?' 제안은 정말 0건일 때만(실패·숨김·검색 중·내용 결과가 있을 때는 아님).
+pub fn show_suggestions(f: Facts) -> bool {
+    notice(f).is_some_and(|n| n.title == "검색 결과가 없습니다")
+}
+
 /// 요약 줄. 검색하지 못한 상태를 "0개 · 0.00초"로 적지 않는다.
 pub fn summary(f: Facts, elapsed_secs: Option<f64>) -> String {
     if searched(f.phase) && f.found == 0 {

@@ -70,7 +70,8 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     onError: _searchFailed,
   );
   TextEditingController get _search => _searchBox.text;
-  // 통합 보기(파일명 > 위계 > 본문). 기본은 끔이며, 끄면 기존 3탭 그대로다.
+  // 통합 보기(파일명 > 위계 > 본문). 기본은 켬(SEARCHDEC1, 앱 설정이 저장값·기본값을 정해 보낸다)이며,
+  // 끄거나 통합 검색 프로그램이 없으면(설정에 값이 없거나 false) 기존 3탭 그대로다.
   bool _unifiedView = false;
   // 통합 검색 기간은 따로 둔다. 기본은 전체(null)이고, 통합 보기에서 고른 기간만 따른다.
   DateTime? _unifiedStart, _unifiedEnd;

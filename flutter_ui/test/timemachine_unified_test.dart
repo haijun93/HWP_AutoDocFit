@@ -138,7 +138,9 @@ Future<void> _settle(WidgetTester tester) async {
 String _text(WidgetTester tester, String key) => tester.widget<Text>(find.byKey(ValueKey(key))).data!;
 
 void main() {
-  testWidgets('통합 보기는 기본 끔이고, 켜면 저장하고 끄면 3탭으로 돌아온다', (tester) async {
+  // SEARCHDEC1: 기본값은 앱 설정(백엔드)이 정해 보낸다(기본 켬은 tests/test_unified_search_host.py).
+  // 이 시험은 '끔'으로 받은 경우(사용자가 끔·통합 검색 프로그램 없음)가 3탭인지와 켜고 끄기를 본다.
+  testWidgets('끔으로 받은 통합 보기는 3탭이고, 켜면 저장하고 끄면 3탭으로 돌아온다', (tester) async {
     final api = _Api();
     await _pumpScreen(tester, api);
     expect(find.byKey(const ValueKey('tm-search-mode')), findsOneWidget);

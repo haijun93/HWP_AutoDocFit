@@ -131,6 +131,36 @@ fn shared_cases_match_the_app_syntax() {
     }
 }
 
+/// SEARCHDEC1: 공백·기호·한자 비교 사례표(`compare`). 앱 '이름 찾기'(Python, tests/test_searchdec1_name_compare.py)도
+/// 같은 표를 통과해야 한다. 결과 집합만 보고 순서는 보지 않는다(앱은 이름순, 서비스는 관련도순).
+#[test]
+fn shared_compare_cases_match_the_app() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/name_query_cases.json")).unwrap();
+    let compare = &table["compare"];
+    let mut b = Builder::new();
+    let vol = b.add_volume("Z:\\synthetic", 5);
+    for (i, f) in compare["files"].as_array().unwrap().iter().enumerate() {
+        let day = 20758 + f["day"].as_i64().unwrap() - 1;
+        let time = (day * 86_400 + 43_200) * 10_000_000 + 116_444_736_000_000_000;
+        b.push_meta(vol, 10 + i as u64, 5, f["name"].as_str().unwrap(), 32, f["size"].as_u64().unwrap(), time);
+    }
+    let names = b.finish();
+    let cases = compare["cases"].as_array().unwrap();
+    assert!(cases.len() >= 20);
+    for case in cases {
+        let query = case[0].as_str().unwrap();
+        let found = Searcher::new()
+            .search_groups(&names.view(), 0, &parse_groups_at(query, (2026, 11, 30)), &Options::default())
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        let mut got: Vec<String> = hits(&names.view(), &found.top).into_iter().map(|h| h.name).collect();
+        got.sort();
+        let mut want: Vec<&str> = case[1].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        want.sort();
+        assert_eq!(got, want, "{query}");
+    }
+}
+
 /// SEARCHQ2: 초성 검색·조사 대체 검색 사례표(`korean`). 앱 '이름 찾기'(Python)도 같은 표를 통과해야 한다.
 #[test]
 fn shared_korean_cases_match_the_app() {

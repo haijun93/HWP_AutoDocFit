@@ -191,6 +191,9 @@ struct Ui {
     settings: Settings,
 }
 
+/// SEARCHDEC1: 다음 통합 검색 작업이 '파일명 먼저'(기본 검색 모드: 파일명)인가.
+static FILENAME_FIRST: AtomicBool = AtomicBool::new(false);
+
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
     /// SEARCHQ3: 마지막으로 그린 '이것을 찾으셨나요?' 제안 자리와 글(누르기 확인용).
@@ -618,7 +621,9 @@ fn event(h: HWND, e: Event) {
                         if tab == Tab::All {
                             edit(|u| { u.combined_batches.clear(); u.leg_errors.clear(); });
                             p.search.clear();
-                            let parts = ktm::backend::unified::search_jobs(with(|u| u.settings.unified_search), max_results);
+                            // SEARCHDEC1: 작업 스레드가 이 검색의 '파일명 먼저' 여부를 읽는다(작업을 넣기 전에 정함).
+                            FILENAME_FIRST.store(with(|u| u.settings.filename_first()), Ordering::Relaxed);
+                            let parts = ktm::backend::unified::search_jobs(with(|u| u.settings.unified_collector()), max_results);
                             for (part, limit) in parts {
                                 p.search.push((generation, query.clone(), part, Instant::now(), cancel.clone(), sort,
                                     date_filter, custom_date_range, folder.clone(), ext.clone(), match_mode,
@@ -674,14 +679,14 @@ fn event(h: HWND, e: Event) {
     });
     let _ = path.send(s.to_string());
     unsafe {
-        let defer_loading = user_input && with(|u| u.settings.unified_search && u.state.phase == Phase::Searching);
+        let defer_loading = user_input && with(|u| u.settings.unified_collector() && u.state.phase == Phase::Searching);
         if defer_loading {
             // 빠른 파일명이 도착하면 Results 이벤트가 타이머를 해제하고 즉시 그린다.
             // 느린 원천은 단발 타이머 이후 기존 검색 중 화면을 보여 준다.
             if SetTimer(h, LOADING_PAINT_TIMER, 10, None) == 0 { InvalidateRect(h, null(), 0); }
         } else {
             KillTimer(h, LOADING_PAINT_TIMER);
-            if results_only && with(|u| u.settings.unified_search) {
+            if results_only && with(|u| u.settings.unified_collector()) {
                 let area = results_area(h);
                 InvalidateRect(h, &area, 0);
             } else {
@@ -802,7 +807,7 @@ fn cycle_sort(h: HWND) {
             _ => 0,
         };
         let focus = result_actions::focus_key(u);
-        if u.settings.unified_search && u.state.tab == Tab::All {
+        if u.settings.unified_collector() && u.state.tab == Tab::All {
             ktm::backend::unified::sort_within_tiers(&mut u.rows, u.body_sort);
         } else {
             ktm::backend::sort_rows(&mut u.rows, u.body_sort);
@@ -1381,7 +1386,7 @@ unsafe fn paint(h: HWND) {
             draw(h, dc, r, ps.rcPaint);
         }
         EndPaint(h, &ps);
-        if with(|u| u.settings.unified_search && u.state.phase == Phase::Searching) {
+        if with(|u| u.settings.unified_collector() && u.state.phase == Phase::Searching) {
             edit(|u| u.loading_painted = true);
         }
         if let Some(start)=edit(|u|u.first_input_paint.take()) {
@@ -1792,7 +1797,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                 &u.state.options.file_types,
             );
             let displayed: Vec<&Row> = group_ids.iter().filter_map(|i| u.rows.get(*i)).collect();
-            let groups = if u.settings.unified_search && u.state.tab == Tab::All {
+            let groups = if u.settings.unified_collector() && u.state.tab == Tab::All {
                 ktm::backend::unified::match_groups(&displayed)
             } else { ktm::layout::match_groups(
                 &displayed.iter().map(|r| r.name.clone()).collect::<Vec<_>>(),
@@ -1823,6 +1828,13 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
             let cells = ktm::layout::summary_rects(side_w, pad, r.right, sy, sy + sh, scale(h, 100));
             text(view, cells.view, p.text_sub, DT_CENTER);
             let mut summary = ktm::notice::summary(facts, u.elapsed_secs);
+            // SEARCHDEC1: '파일명 먼저'·통합을 끈 창에서 이름에는 없고 위계·본문에서만 찾았으면 요약 줄에 알린다
+            // (통합 보기는 단 표시가 알려 준다). 0건이면 이 안내 대신 0건 안내와 오타 제안이 나온다.
+            let names_found = u.rows.iter().any(|r| r.match_kinds.contains(&tm_state::ResultKind::Names));
+            let fallback_enabled = !u.settings.unified_search || u.settings.filename_first();
+            if let Some(note) = ktm::notice::names_fallback_note(fallback_enabled, facts, names_found) {
+                summary = format!("{summary}  ·  {note}");
+            }
             // SEARCHQ3: 약어·비슷한 표기로 함께 찾았으면 결과 위 요약 줄에 쉬운 말로 알린다(자리가 모자라면 줄임).
             if !display_ids.is_empty() {
                 let shown: Vec<&str> = display_ids.iter().take(200).flat_map(|&i| [u.rows[i].name.as_str(), u.rows[i].snippet.as_str()]).collect();
@@ -2064,7 +2076,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                     DrawTextW(mem, ws.as_ptr(), (ws.len() - 1) as i32, &mut rc, DT_WORDBREAK | DT_NOPREFIX);
                     // SEARCHQ3: 결과가 정말 없을 때만 '이것을 찾으셨나요?' 제안(누르거나 Alt+1~3).
                     let mut spots: Vec<(RECT, String)> = Vec::new();
-                    if note.title == "검색 결과가 없습니다" && !u.suggestions.is_empty() {
+                    if ktm::notice::show_suggestions(facts) && !u.suggestions.is_empty() {
                         let mut calc = RECT { left: lpad, top: ey + scale(h, 30), right: r.right - pad, bottom: ey + scale(h, 130) };
                         DrawTextW(mem, ws.as_ptr(), (ws.len() - 1) as i32, &mut calc, DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT);
                         let sy = calc.bottom.max(ey + scale(h, 50)) + scale(h, 12);
@@ -2545,7 +2557,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                 match u.state.phase {
                     Phase::Searching => ("검색 중…".into(), String::new()),
                     // UNIFIED3: 통합 검색에서 문법 항목은 파일명 단에만 적용했다고 알린다.
-                    Phase::Results if u.settings.unified_search
+                    Phase::Results if u.settings.unified_collector()
                         && ktm::backend::unified::content_query(&u.state.query).dropped => (
                         format!("문서 {}건", u.rows.len()),
                         ktm::backend::unified::SYNTAX_NAMES_ONLY_SHORT.into(),
@@ -2884,6 +2896,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         "UI 크기",
                         "결과 밀도",
                         "파일 열기 방식",
+                        "통합 보기(파일명·위계·본문 한 목록)",
                     ],
                     1 => &[
                         "저장 위치 표시",
@@ -2911,8 +2924,9 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                             "dark" => "어둡게".to_string(),
                             _ => "앱 설정 따름".to_string(),
                         },
-                        if s.default_search_mode == "filename" {
-                            "파일명".to_string()
+                        // SEARCHDEC1: 파일명 모드는 이름에서 먼저 찾고, 없을 때만 내용(위계·본문)에서 찾는다.
+                        if s.filename_first() {
+                            "파일명 먼저(없으면 내용)".to_string()
                         } else {
                             "키워드".to_string()
                         },
@@ -2927,6 +2941,12 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                             "한 번 클릭".to_string()
                         } else {
                             "두 번 클릭".to_string()
+                        },
+                        // SEARCHDEC1: 기본 켬. 끄면 예전처럼 파일명·위계·본문을 따로 찾아 합친다.
+                        if s.unified_search {
+                            "켬(기본)".to_string()
+                        } else {
+                            "끔".to_string()
                         },
                     ],
                     1 => vec![
@@ -3648,6 +3668,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                     (0, 5) => {
                                         s.open_clicks = if s.open_clicks == 1 { 2 } else { 1 }
                                     }
+                                    (0, 6) => s.choose_unified_search(!s.unified_search),
                                     (1, 0) => s.show_location = !s.show_location,
                                     (1, 1) => s.show_modified = !s.show_modified,
                                     (1, 2) => s.include_subfolders = !s.include_subfolders,
@@ -4668,7 +4689,9 @@ pub fn run() -> Result<(), String> {
                             let date_range = ktm::backend::date_range_for_filter(date_filter, custom_date_range);
                             // UNIFIED3: 파일명 문법 항목은 위계·본문 단에 낱말로 보내지 않는다.
                             let content = ktm::backend::unified::content_query(&q);
-                            let session = ktm::backend::unified::collect(max_results, &cancel, |kind, top| {
+                            // SEARCHDEC1: 파일명 원천이 실패해도 위계·본문을 보이고, '파일명 먼저'면 이름에 있을 때 거기서 끝낸다.
+                            let options = ktm::backend::unified::window_options(FILENAME_FIRST.load(Ordering::Relaxed));
+                            let session = ktm::backend::unified::collect_opts(max_results, &cancel, options, |kind, top| {
                                 use ktm::backend::unified::{source, Source};
                                 let source = source(kind, related_queries, pipe_mode);
                                 if source == Source::NamesRelated {

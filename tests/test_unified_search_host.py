@@ -194,18 +194,55 @@ class ServiceTests(unittest.TestCase):
     def view(self):
         return self.service.command("settings_get")["settings"]["unified_view"]
 
-    def test_view_is_off_by_default_persists_and_survives_other_saves(self):
-        self.assertFalse(self.view())
-        self.assertEqual(self.service.command("unified_view_set", {"enabled": True}),
-                         {"ok": True, "unified_view": True})
-        settings = self.service.command("settings_get")["settings"]
-        self.service.command("settings_set", {key: settings[key] for key in ("roots", "time_mode", "enabled")})
+    def test_view_is_on_by_default_persists_and_survives_other_saves(self):
+        # SEARCHDEC1(사용자 결정 2026-12-04): 기본 켬. 전에는 이 시험이 기본 끔을 고정했다.
+        # 끔·켬으로 고른 값이 다른 설정 저장 뒤에도 남는지 둘 다 본다.
         self.assertTrue(self.view())
-        self.assertTrue(self.service._load_settings()["unified_view"])
+        for enabled in (False, True):
+            self.assertEqual(self.service.command("unified_view_set", {"enabled": enabled}),
+                             {"ok": True, "unified_view": enabled})
+            settings = self.service.command("settings_get")["settings"]
+            self.service.command("settings_set", {key: settings[key] for key in ("roots", "time_mode", "enabled")})
+            self.assertEqual(self.view(), enabled)
+            self.assertEqual(self.service._load_settings()["unified_view"], enabled)
         self.assertFalse(self.service.command("unified_view_set", {"enabled": "yes"})["ok"])
-        self.service.command("unified_view_set", {"enabled": False})
-        self.assertFalse(self.view())
+        self.assertTrue(self.view())
         self.assertGreaterEqual(self.host.closed, 1)
+
+    def test_missing_or_old_ktm_falls_back_to_three_tabs_without_changing_the_saved_value(self):
+        """SEARCHDEC1: 기본 켬이어도 통합 검색 프로그램(ktm.exe)이 없거나 예전 판이면 화면은 기존 3탭으로 연다."""
+        self.host.available = lambda: False
+        self.assertFalse(self.view())
+        self.assertFalse(self.service.command("settings_get")["settings"]["unified_available"])
+        self.assertTrue(self.service._load_settings()["unified_view"], "저장값은 그대로(켬)")
+        self.host.available = lambda: True
+        self.assertTrue(self.view())
+        self.assertTrue(self.service.command("settings_get")["settings"]["unified_available"])
+
+    def test_host_availability_checks_the_bundled_program_once(self):
+        checks = []
+
+        def supported(path):
+            checks.append(path)
+            return path == "new.exe"
+
+        for exe, want in ((None, False), ("old.exe", False), ("new.exe", True)):
+            host = UnifiedSearchHost(executable=lambda exe=exe: exe, supported=supported)
+            self.assertEqual((host.available(), host.available()), (want, want), exe)
+        self.assertEqual(checks, ["old.exe", "new.exe"])
+
+    def test_saved_files_keep_their_value_and_files_without_it_get_the_new_default(self):
+        """SEARCHDEC1: 저장 값이 있으면(끔·켬) 그대로, 없거나 형이 틀리면 새 기본(켬). 다른 값은 잃지 않는다."""
+        path = self.service.settings_path
+        base = json.loads(path.read_text(encoding="utf-8"))
+        for stored, want in ((False, False), (True, True), (None, True), ("yes", True)):
+            data = {key: value for key, value in base.items() if key != "unified_view"}
+            if stored is not None:
+                data["unified_view"] = stored
+            path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+            loaded = self.service._load_settings()
+            self.assertEqual(loaded["unified_view"], want, stored)
+            self.assertEqual(loaded["roots"], [str(self.root)], stored)
 
     def test_start_scopes_roots_kinds_dates_and_related_query(self):
         start = time.mktime((2026, 3, 1, 0, 0, 0, 0, 0, -1))
