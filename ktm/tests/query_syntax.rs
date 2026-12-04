@@ -187,3 +187,64 @@ fn shared_korean_cases_match_the_app() {
         assert_eq!(got, want, "{query}");
     }
 }
+
+/// FOLDERQ1: 공용 사례표의 경로 일치(폴더 이름 + 파일 이름). 앱 '이름 찾기'(Python)와 같은 표다.
+/// 이름 일치는 전과 같고, 경로 일치는 그 뒤(관련도 순)에 붙는다.
+#[test]
+fn shared_folder_path_cases() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/name_query_cases.json")).unwrap();
+    let folders = &table["folders"];
+    let mut b = Builder::new();
+    let vol = b.add_volume("Z:\\synthetic", 5);
+    let mut recs: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
+    for (i, item) in folders["items"].as_array().unwrap().iter().enumerate() {
+        let item = item.as_str().unwrap();
+        let is_dir = item.ends_with('/');
+        let path = item.trim_end_matches('/');
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let parent_rec = if parent.is_empty() { 5 } else { recs[parent] };
+        let rec = 10 + i as u64;
+        recs.insert(path.to_owned(), rec);
+        let (attrs, size) = if is_dir { (0x10, u64::MAX) } else { (32, 1000) };
+        b.push_meta(vol, rec, parent_rec, name, attrs, size, 134_000_000_000_000_000);
+    }
+    let names = b.finish();
+    let relative = |h: &kfind_names::Hit| {
+        let dir = h.dir.strip_prefix("Z:\\synthetic").unwrap().trim_start_matches('\\').replace('\\', "/");
+        let path = if dir.is_empty() { h.name.clone() } else { format!("{dir}/{}", h.name) };
+        if h.is_dir { format!("{path}/") } else { path }
+    };
+    for case in folders["cases"].as_array().unwrap() {
+        let query = case[0].as_str().unwrap();
+        let want_name: Vec<&str> = case[1].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let want_path: Vec<&str> = case[2].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        let opts = Options { match_path: true, ..Options::default() };
+        let found = Searcher::new()
+            .search_groups(&names.view(), 0, &parse_groups_at(query, (2026, 11, 30)), &opts)
+            .unwrap_or_else(|e| panic!("{query}: {e}"));
+        let got: Vec<String> = hits(&names.view(), &found.top).iter().map(relative).collect();
+        assert_eq!(found.total, got.len(), "{query}");
+        // 이름 일치가 모두 경로 일치보다 앞에 온다.
+        let (head, tail) = got.split_at(want_name.len().min(got.len()));
+        let mut head: Vec<&str> = head.iter().map(String::as_str).collect();
+        let mut tail: Vec<&str> = tail.iter().map(String::as_str).collect();
+        head.sort();
+        tail.sort();
+        let (mut wn, mut wp) = (want_name.clone(), want_path.clone());
+        wn.sort();
+        wp.sort();
+        assert_eq!((head, tail), (wn, wp), "{query}");
+        // 경로 일치를 끈 질의(이전 동작)는 이름 일치만 낸다.
+        let old = Searcher::new()
+            .search_groups(&names.view(), 0, &parse_groups_at(query, (2026, 11, 30)), &Options::default())
+            .unwrap();
+        if !want_name.is_empty() {
+            let mut got: Vec<String> = hits(&names.view(), &old.top).iter().map(relative).collect();
+            got.sort();
+            let mut wn = want_name.clone();
+            wn.sort();
+            assert_eq!(got, wn, "{query} (경로 일치 끔)");
+        }
+    }
+}

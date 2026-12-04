@@ -29,6 +29,37 @@ class NameQueryCasesTest(unittest.TestCase):
                      if parsed.matches(f["name"].casefold(), is_dir=False, size=f["size"], mtime=noon(f["day"]))]
             self.assertEqual(sorted(found), sorted(want), query)
 
+    def test_shared_folder_path_cases(self):
+        """FOLDERQ1: 경로 일치(폴더 이름 + 파일 이름). 서비스(ktm/tests/query_syntax.rs)와 같은 표."""
+        from docfit_core.timemachine import name_query
+        table = CASES["folders"]
+        root = os.path.join("Z:\\", "synthetic")
+        items = []
+        for item in table["items"]:
+            relative = item.rstrip("/")
+            parent, _, name = relative.rpartition("/")
+            items.append((item, name, os.path.join(root, *parent.split("/")) if parent else root, item.endswith("/")))
+
+        def levels(parsed):
+            found = {1: [], 2: []}
+            for item, name, parent, is_dir in items:
+                level = parsed.match_level(name.casefold(), is_dir=is_dir, size=None if is_dir else 1000,
+                                           mtime=noon(30), parent=parent)
+                if level:
+                    found[level].append(item)
+            return found
+
+        for query, want_name, want_path in table["cases"]:
+            parsed = name_query.parse(query, today=(2026, 11, 30))
+            self.assertIsNone(parsed.error, query)
+            found = levels(parsed)
+            # 이름 일치(1)는 전의 matches 와 같다.
+            self.assertEqual(found[1], [i for i, n, p, d in items if parsed.matches(
+                n.casefold(), is_dir=d, size=None if d else 1000, mtime=noon(30), parent=p)], query)
+            if not found[1] and not found[2] and name_query.relaxed(parsed) is not None:
+                found = levels(name_query.relaxed(parsed))
+            self.assertEqual((sorted(found[1]), sorted(found[2])), (sorted(want_name), sorted(want_path)), query)
+
     def test_unsupported_syntax(self):
         from docfit_core.timemachine import name_query
         for query in CASES["errors"]:

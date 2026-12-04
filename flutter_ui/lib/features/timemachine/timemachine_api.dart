@@ -33,6 +33,8 @@ class TimemachineItem {
     required this.folder,
     this.path = '',
     this.offline = false,
+    this.fileCount,
+    this.pathMatch = false,
   });
 
   final int id;
@@ -46,6 +48,9 @@ class TimemachineItem {
   final bool cloud;
   // 추가 폴더(이동식·네트워크)의 연결이 끊겨 마지막으로 훑은 목록에서 온 항목.
   final bool offline;
+  // FOLDERQ1: 폴더 결과의 안 파일 수(모르면 null)와, 낱말 일부가 폴더 이름에만 있는 '경로 일치' 표지.
+  final int? fileCount;
+  final bool pathMatch;
 
   factory TimemachineItem.fromJson(Map value) => TimemachineItem(
     id: _safeInt(value['id']) ?? 0,
@@ -61,6 +66,8 @@ class TimemachineItem {
     folder: '${value['folder'] ?? ''}',
     path: '${value['path'] ?? ''}',
     offline: value['offline'] == true,
+    fileCount: _safeInt(value['file_count']),
+    pathMatch: value['match'] == 'path',
   );
 }
 

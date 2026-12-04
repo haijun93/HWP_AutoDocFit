@@ -16,6 +16,12 @@
 //! - Q-F2: 크기 순(큰 것 먼저)·날짜 순(최근 먼저). 모르는 값(폴더 크기, MFT 열거 원천)은 맨 뒤.
 //! - QSYNTAX1: 와일드카드·`(a|b)`·`size:`·`dm:`와 지원하지 않는 문법 안내는 `kfind_core::name_syntax`.
 //!   안내가 있는 질의는 0건 대신 `Error::Query`를 돌려준다.
+//! - FOLDERQ1 경로 일치(`Options::match_path`, Everything 방식): 이름 낱말(`(a|b)` 낱말·초성 묶음 포함)마다 항목 이름이나
+//!   조상 폴더 이름 가운데 하나에 들어 있으면 맞는다. 낱말이 모두 이름에 든 항목은 예전과 같은 '이름 일치'이고,
+//!   하나 이상이 폴더 이름에만 있는 '경로 일치'는 어떤 정렬에서도 모든 이름 일치 뒤에 온다. 그 안에서는 관련도·경로 순이면
+//!   폴더 순서(색인 순), 이름·크기·날짜 순이면 그 정렬대로. 경로 일치는 `path_limit`(기본 1만)건까지만 세고 낸다. 제외 낱말·확장자·종류·
+//!   와일드카드·기호 낱말·크기·날짜는 항목 자신에만 적용한다. `;` 묶음이 2개 이상이면 하지 않는다.
+//!   색인은 바꾸지 않는다(DFS 하위 트리 구간 `end`로 '이 낱말을 품은 폴더 아래'를 구한다).
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -459,7 +465,14 @@ pub struct Options {
     pub cancel: Option<Arc<AtomicBool>>,
     /// 병렬로 나누지 않는 최대 바이트(시험·측정용 조절).
     pub serial_bytes: usize,
+    /// FOLDERQ1: 경로 일치를 더한다(기본 끔 — 라이브러리 기본 뜻은 예전과 같고, 색인 서비스가 켠다).
+    pub match_path: bool,
+    /// 경로 일치로 더할 최대 건수(전수 조회에서도). 이름 일치는 제한하지 않는다.
+    pub path_limit: usize,
 }
+
+/// 경로 일치 기본 상한. 폴더 이름 하나(예: 사용자 폴더)가 수십만 항목을 끌어오지 않게 한다.
+pub const PATH_LIMIT: usize = 10_000;
 
 impl Default for Options {
     fn default() -> Self {
@@ -470,6 +483,8 @@ impl Default for Options {
             hidden: true,
             cancel: None,
             serial_bytes: 256 * 1024,
+            match_path: false,
+            path_limit: PATH_LIMIT,
         }
     }
 }
@@ -481,6 +496,8 @@ pub struct Results {
     pub top: Vec<u32>,
     /// 앞 결과 안에서만 걸렀는가(측정·시험용).
     pub narrowed: bool,
+    /// FOLDERQ1: `top` 가운데 경로 일치인 번호(오름차순). `total`에는 경로 일치 수(상한까지)가 들어 있다.
+    pub via_path: Vec<u32>,
 }
 
 /// 화면에 보낼 한 줄.
@@ -507,6 +524,21 @@ pub fn hits(v: &View, top: &[u32]) -> Vec<Hit> {
             mtime: Some(v.mtime[id as usize]).filter(|&t| t != TIME_UNKNOWN),
         })
         .collect()
+}
+
+/// FOLDERQ1: 폴더 아래(하위 폴더 포함) 살아 있는 파일 수. 기본판 하위 트리 구간의 표지만 세므로 빠르다.
+/// 하위 트리가 `max_items`보다 크거나 실시간 변경으로 구간을 믿을 수 없으면(덧붙인 폴더·옮긴 폴더가 있는 보기)
+/// None(모름).
+pub fn subtree_files(v: &View, dir: u32, max_items: usize) -> Option<usize> {
+    let d = dir as usize;
+    if v.dirty || dir >= v.base_len || v.flags[d] & (flag::DIR | flag::DELETED) != flag::DIR || (v.len() as u32) > v.base_len {
+        return None;
+    }
+    let end = v.end[d] as usize;
+    if end.saturating_sub(d + 1) > max_items {
+        return None;
+    }
+    Some(v.flags[d + 1..end].iter().filter(|&&f| f & (flag::DIR | flag::DELETED) == 0).count())
 }
 
 // ───────────── 구간 계산 ─────────────
@@ -1164,7 +1196,7 @@ fn merge(
     limit: usize,
     sort: Sort,
     collect: bool,
-) -> (usize, Vec<u32>, Vec<u32>) {
+) -> (usize, Vec<(u64, u32)>, Vec<u32>) {
     let total = outs.iter().map(|o| o.count).sum();
     let mut all: Vec<(u64, u32)> = Vec::with_capacity(outs.iter().map(|o| o.top.len()).sum());
     let mut ids = Vec::new();
@@ -1179,7 +1211,7 @@ fn merge(
     }
     all.sort_unstable_by(|&a, &b| cmp_cand(v, a, b, sort));
     all.truncate(limit);
-    (total, all.into_iter().map(|c| c.1).collect(), ids)
+    (total, all, ids)
 }
 
 fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]], hints: &'q [Vec<u8>]) -> Plan<'q> {
@@ -1276,6 +1308,21 @@ fn run(
     collect: bool,
     full_verify: bool,
 ) -> Result<(usize, Vec<u32>, Vec<u32>)> {
+    let (total, top, ids) = run_keyed(v, q, opts, cands, collect, full_verify)?;
+    Ok((total, top.into_iter().map(|c| c.1).collect(), ids))
+}
+
+/// `run`과 같고 상위 항목의 정렬 열쇠도 준다(경로 일치와 합칠 때).
+type Keyed = (usize, Vec<(u64, u32)>, Vec<u32>);
+
+fn run_keyed(
+    v: &View,
+    q: &Query,
+    opts: &Options,
+    cands: Option<&[u32]>,
+    collect: bool,
+    full_verify: bool,
+) -> Result<Keyed> {
     check(q)?;
     let reduced = reduce_words(&q.words);
     let hints: Vec<Vec<u8>> = q
@@ -1329,11 +1376,193 @@ fn run(
     Ok(merge(v, outs, opts.limit, opts.sort, collect))
 }
 
-/// 원래 질의가 0건일 때 부른다: 조사를 뗀 질의로 처음부터 찾아 1건 이상이면 그 결과(SEARCHQ1).
-fn run_relaxed(v: &View, q: &Query, opts: &Options, collect: bool) -> Result<Option<(usize, Vec<u32>, Vec<u32>)>> {
+// ───────────── 경로 일치(FOLDERQ1) ─────────────
+
+/// 경로 일치에 쓰는 이름 조건(낱말 하나 또는 `(a|b)` 갈래)과 항목 자신에만 적용할 나머지 조건.
+/// 낱말·초성만으로 된 묶음만 갈래가 된다(와일드카드·기호는 이름 전체·원래 글자 조건이라 이름에 둔다).
+fn path_split(q: &Query) -> (Vec<Vec<NameTerm>>, Query) {
+    let eligible = |t: &NameTerm| matches!(t, NameTerm::Word(_) | NameTerm::Initials(_));
+    let mut terms: Vec<Vec<NameTerm>> = q.words.iter().map(|w| vec![NameTerm::Word(w.clone())]).collect();
+    let mut rest = q.clone();
+    rest.words.clear();
+    rest.any.clear();
+    for g in &q.any {
+        if !g.is_empty() && g.iter().all(eligible) {
+            terms.push(g.clone());
+        } else {
+            rest.any.push(g.clone());
+        }
+    }
+    (terms, rest)
+}
+
+/// 갈래 가운데 하나라도 이름(비교형)에 맞는 살아 있는 기본판 폴더들의 하위 구간(폴더 자신은 빼고).
+fn term_dir_ranges(v: &View, alts: &[Term], multi: bool) -> Ranges {
+    let mut out: Ranges = Vec::new();
+    for t in alts {
+        match t {
+            Term::Word(f) => out.extend(path_ranges(v, f.needle(), multi)),
+            _ => {
+                let n = v.base_len as usize;
+                let found: Vec<(u32, u32)> = (0..n as u32)
+                    .into_par_iter()
+                    .with_min_len(64 * 1024)
+                    .filter(|&i| {
+                        let fl = v.flags[i as usize];
+                        fl & flag::DIR != 0 && fl & flag::DELETED == 0 && t.matches(v, i)
+                    })
+                    .map(|i| (i + 1, v.end[i as usize]))
+                    .collect();
+                out.extend(found);
+            }
+        }
+    }
+    normalize(out)
+}
+
+/// 이름 일치 결과(`total`, 열쇠 붙은 상위)에 경로 일치를 더한다. 경로 일치가 꺼졌거나 갈래가 없으면 그대로.
+fn with_paths(v: &View, q: &Query, opts: &Options, total: usize, top: Vec<(u64, u32)>) -> Result<Results> {
+    let names = |top: Vec<(u64, u32)>| Results { total, top: top.into_iter().map(|c| c.1).collect(), ..Results::default() };
+    // 상위 N건 질의에서 이름 일치가 이미 N건을 채웠으면 경로 일치는 보이지 않으므로 세지도 않는다(속도).
+    // 이때 `total`은 이름 일치 수다. 전수 조회(`limit == usize::MAX`)는 늘 경로 일치를 더한다.
+    let full = opts.limit != usize::MAX && top.len() >= opts.limit;
+    if !opts.match_path || opts.path_limit == 0 || q.error.is_some() || full {
+        return Ok(names(top));
+    }
+    let (terms, rest) = path_split(q);
+    if terms.is_empty() {
+        return Ok(names(top));
+    }
+    let Some((count, path_top)) = run_path(v, &terms, &rest, opts)? else {
+        return Ok(names(top));
+    };
+    // 어떤 정렬이든 경로 일치는 이름 일치 뒤에 둔다(그 안에서는 고른 정렬대로). 이름 일치의 순서·개수는 예전과 같다.
+    let mut top: Vec<u32> = top.into_iter().map(|c| c.1).collect();
+    let room = opts.limit.saturating_sub(top.len());
+    let mut via_path: Vec<u32> = path_top.iter().take(room).map(|c| c.1).collect();
+    top.extend(via_path.iter().copied());
+    via_path.sort_unstable();
+    Ok(Results { total: total + count.min(opts.path_limit), top, narrowed: false, via_path })
+}
+
+/// 경로 일치만 구한다: (개수(`path_limit`까지), 상위 `min(limit, path_limit)`개). 이름 일치(낱말이 모두 이름에 있음)는 뺀다.
+fn run_path(v: &View, terms: &[Vec<NameTerm>], rest: &Query, opts: &Options) -> Result<Option<(usize, Vec<(u64, u32)>)>> {
+    let p = plan(v, rest, opts, &[], &[]);
+    let alts: Vec<Vec<Term>> = terms.iter().map(|g| g.iter().map(Term::new).collect()).collect();
+    let multi = v.fold.len() > opts.serial_bytes;
+    let ranges: Vec<Ranges> = alts.iter().map(|a| term_dir_ranges(v, a, multi)).collect();
+    // 후보: 어떤 갈래든 그것을 품은 폴더 아래(경로 일치는 적어도 한 갈래가 폴더 이름에만 있다).
+    let mut cand: Ranges = normalize(ranges.iter().flatten().copied().collect());
+    if v.dirty {
+        // 옮겨 간 폴더 아래 항목은 기본판 자리와 실제 조상이 다를 수 있어 모두 부모 사슬로 확인한다.
+        if let Some(r) = v.redirect {
+            cand.extend(r.keys().filter(|&&o| o < v.base_len).map(|&o| (o + 1, v.end[o as usize])));
+            cand = normalize(cand);
+        }
+    }
+    let mut regions = intersect(&cand, &p.allowed);
+    if (v.len() as u32) > v.base_len {
+        regions.push((v.base_len, v.len() as u32));
+    }
+    if regions.is_empty() {
+        return Ok(Some((0, Vec::new())));
+    }
+    // 관련도·경로 순: 경로 일치는 폴더 순서(색인 DFS 순)로 내고, 상한(`path_limit`)에 닿으면 그 조각은 멈춘다.
+    // 다른 정렬(이름·크기·날짜): 열쇠를 모았다가 상위 `keep`개만 남긴다(하나씩 끼워 넣지 않는다).
+    let cap = opts.path_limit;
+    let keep = opts.limit.min(cap);
+    let ordered = matches!(p.sort, Sort::Relevance | Sort::Path);
+    let cancel = opts.cancel.as_deref();
+    let matched = |i: u32| -> bool {
+        if !p.accept(v, i, false, true) {
+            return false;
+        }
+        let exact = !v.dirty && i < v.base_len;
+        let mut all_name = true;
+        for (k, g) in alts.iter().enumerate() {
+            if g.iter().any(|t| t.matches(v, i)) {
+                continue;
+            }
+            all_name = false;
+            let under = if exact {
+                in_ranges(&ranges[k], i)
+            } else {
+                v.ancestors(i).any(|a| g.iter().any(|t| t.matches(v, a)))
+            };
+            if !under {
+                return false;
+            }
+        }
+        !all_name
+    };
+    let by_key = |a: &(u64, u32), b: &(u64, u32)| cmp_cand(v, *a, *b, p.sort);
+    // 조각 하나: (센 수, 모은 후보). 순서 방식은 센 수가 `cap`에 닿으면 멈춘다.
+    let scan = |a: u32, b: u32| -> Result<(usize, Vec<(u64, u32)>)> {
+        let mut count = 0usize;
+        let mut got: Vec<(u64, u32)> = Vec::new();
+        for i in a..b {
+            if (i & 0xFFFF) == 0 && cancelled(cancel) {
+                return Err(Error::Cancelled);
+            }
+            if !matched(i) {
+                continue;
+            }
+            count += 1;
+            if ordered {
+                if got.len() < keep {
+                    got.push((0, i));
+                }
+                if count >= cap {
+                    break;
+                }
+            } else {
+                got.push((p.key(v, i), i));
+                if got.len() >= 2 * keep + 4096 {
+                    got.select_nth_unstable_by(keep - 1, by_key);
+                    got.truncate(keep);
+                }
+            }
+        }
+        Ok((count, got))
+    };
+    let items: usize = regions.iter().map(|&(a, b)| (b - a) as usize).sum();
+    let outs: Vec<(usize, Vec<(u64, u32)>)> = if items < 64 * 1024 {
+        regions.iter().map(|&(a, b)| scan(a, b)).collect::<Result<Vec<_>>>()?
+    } else {
+        let parts = rayon::current_num_threads().max(1) * 8;
+        let size = items.div_ceil(parts).max(4096) as u32;
+        let mut chunks = Vec::new();
+        for &(a, b) in &regions {
+            let mut s = a;
+            while s < b {
+                let e = (s + size).min(b);
+                chunks.push((s, e));
+                s = e;
+            }
+        }
+        chunks.par_iter().map(|&(a, b)| scan(a, b)).collect::<Result<Vec<_>>>()?
+    };
+    let count = outs.iter().map(|o| o.0).sum::<usize>().min(cap);
+    let mut top: Vec<(u64, u32)> = Vec::new();
+    for (_, got) in outs {
+        top.extend(got);
+        if ordered && top.len() >= keep {
+            break;
+        }
+    }
+    if !ordered {
+        top.sort_unstable_by(by_key);
+    }
+    top.truncate(keep);
+    Ok(Some((count, top)))
+}
+
+/// 원래 질의가 0건일 때 부른다: 조사를 뗀 질의로 처음부터 찾아(경로 일치 포함) 1건 이상이면 그 결과(SEARCHQ1).
+fn run_relaxed(v: &View, q: &Query, opts: &Options) -> Result<Option<Results>> {
     let Some(r) = relaxed(q) else { return Ok(None) };
-    let out = run(v, &r, opts, None, collect, false)?;
-    Ok((out.0 > 0).then_some(out))
+    let (total, top, _) = run_keyed(v, &r, opts, None, false, false)?;
+    let out = with_paths(v, &r, opts, total, top)?;
+    Ok((out.total > 0).then_some(out))
 }
 
 fn check(q: &Query) -> Result<()> {
@@ -1345,17 +1574,14 @@ fn check(q: &Query) -> Result<()> {
 
 /// 한 번 질의(앞 결과를 쓰지 않음).
 pub fn search(v: &View, q: &Query, opts: &Options) -> Result<Results> {
-    let (mut total, mut top, _) = run(v, q, opts, None, false, false)?;
-    if total == 0 {
-        if let Some((t, tp, _)) = run_relaxed(v, q, opts, false)? {
-            (total, top) = (t, tp);
+    let (total, top, _) = run_keyed(v, q, opts, None, false, false)?;
+    let out = with_paths(v, q, opts, total, top)?;
+    if out.total == 0 {
+        if let Some(r) = run_relaxed(v, q, opts)? {
+            return Ok(r);
         }
     }
-    Ok(Results {
-        total,
-        top,
-        narrowed: false,
-    })
+    Ok(out)
 }
 
 /// SEMI1 opt-in: filename is one paragraph, therefore all group terms must
@@ -1363,7 +1589,7 @@ pub fn search(v: &View, q: &Query, opts: &Options) -> Result<Results> {
 pub fn search_related(v: &View, text: &str, opts: &Options) -> Result<Results> {
     use kfind_core::related_query::{parse_related_query, related_matches_single as related_matches, related_normalized};
     let groups=parse_related_query(text).map_err(crate::Error::Corrupt)?;
-    if groups.is_empty() { return Ok(Results { total:0,top:Vec::new(),narrowed:false }); }
+    if groups.is_empty() { return Ok(Results::default()); }
     let q=Query { words:groups.iter().flat_map(|g|g.terms.iter()).map(|t|fold_b(t)).filter(|t|!t.is_empty()).collect(),..Query::default() };
     let mut candidates_options=opts.clone();
     candidates_options.limit=0;
@@ -1377,7 +1603,7 @@ pub fn search_related(v: &View, text: &str, opts: &Options) -> Result<Results> {
     ids.sort_by_cached_key(|&i|related_normalized(&format!("{}/{}",v.dir_path(i),v.name_of(i))));
     let total=ids.len();
     ids.truncate(opts.limit);
-    Ok(Results { total,top:ids,narrowed:false })
+    Ok(Results { total,top:ids,..Results::default() })
 }
 
 /// 묶음이 얼마나 희소(결과가 적을)해 보이는가: 1차 낱말 길이 > 확장자 > 경로 조건 > 낱말 수.
@@ -1473,7 +1699,7 @@ impl Searcher {
             ids = Some(found);
         }
         let (total, top, _) = run(v, last, opts, ids.as_deref(), false, true)?;
-        Ok(Results { total, top, narrowed: false })
+        Ok(Results { total, top, ..Results::default() })
     }
 
     /// `generation`: 색인 세대(바뀌면 앞 결과를 버린다).
@@ -1495,18 +1721,20 @@ impl Searcher {
             })
             .map(|l| l.ids);
         let narrowed = cands.is_some();
-        let r = run(v, q, opts, cands.as_deref(), true, false);
-        let (total, top, ids) = match r {
+        // 좁히기(앞 결과 기억)는 이름 일치에만 쓴다. 경로 일치는 늘 처음부터 구한다(FOLDERQ1).
+        let r = run_keyed(v, q, opts, cands.as_deref(), true, false)
+            .and_then(|(total, top, ids)| Ok((with_paths(v, q, opts, total, top)?, ids)));
+        let (mut out, ids) = match r {
             Ok(x) => x,
             Err(e) => {
                 self.last = None;
                 return Err(e);
             }
         };
-        if total == 0 {
-            match run_relaxed(v, q, opts, false) {
+        if out.total == 0 {
+            match run_relaxed(v, q, opts) {
                 // 조사를 뗀 결과는 이 질의의 일치가 아니므로 좁히기에 쓰지 않는다(다음 입력은 처음부터).
-                Ok(Some((total, top, _))) => return Ok(Results { total, top, narrowed: false }),
+                Ok(Some(r)) => return Ok(r),
                 Ok(None) => {}
                 Err(e) => return Err(e),
             }
@@ -1523,11 +1751,8 @@ impl Searcher {
         } else {
             None
         };
-        Ok(Results {
-            total,
-            top,
-            narrowed,
-        })
+        out.narrowed = narrowed;
+        Ok(out)
     }
 }
 

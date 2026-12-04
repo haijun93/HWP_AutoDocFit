@@ -388,7 +388,7 @@ pub fn fetch_names_expanded(
     folders: bool,
     synonyms: Option<&kfind_core::expand::Synonyms>,
 ) -> Result<Vec<Row>> {
-    use kfind_core::expand::{FEW_RESULTS, append_new, names_plan, variant_expansions};
+    use kfind_core::expand::{FEW_RESULTS, names_plan, variant_expansions};
     let abbreviated = |t: &str| names_plan(t, synonyms, false).text;
     let mut rows = match fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &abbreviated) {
         Err(e) if synonyms.is_some() && e == kfind_core::name_syntax::OUTDATED_SERVICE => {
@@ -396,16 +396,37 @@ pub fn fetch_names_expanded(
         }
         r => r?,
     };
-    if rows.len() < FEW_RESULTS && !variant_expansions(query).is_empty() {
+    if name_matches(&rows) < FEW_RESULTS && !variant_expansions(query).is_empty() {
         let widened = |t: &str| {
             let plan = names_plan(t, synonyms, true);
             plan.variant_text.unwrap_or(plan.text)
         };
         if let Ok(more) = fetch_names_with(pipe, query, dates, folder, ext, sort, top, folders, &widened) {
-            append_new(&mut rows, more, |r| path_key(&r.path), top);
+            append_before_path_matches(&mut rows, more, top);
         }
     }
     Ok(rows)
+}
+
+/// FOLDERQ1: 경로 일치가 아닌(이름에 낱말이 모두 든) 파일명 결과 수. SEARCHQ3의 '결과가 적은가'는 이것으로 센다.
+pub fn name_matches(rows: &[Row]) -> usize {
+    rows.iter().filter(|r| !r.path_match).count()
+}
+
+/// SEARCHQ3 갈래 결과 붙이기(FOLDERQ1): 새 이름 일치는 첫 경로 일치 앞에, 새 경로 일치는 맨 뒤에 붙인다.
+/// 이미 있는 경로(대소문자 무시)는 넣지 않고, `limit`(0이면 무제한)을 넘기지 않는다. 원래 결과의 순서는 그대로다.
+pub fn append_before_path_matches(rows: &mut Vec<Row>, more: Vec<Row>, limit: usize) {
+    let (named, paths): (Vec<Row>, Vec<Row>) = more.into_iter().partition(|r| !r.path_match);
+    let at = rows.iter().position(|r| r.path_match).unwrap_or(rows.len());
+    let mut tail = rows.split_off(at);
+    kfind_core::expand::append_new(rows, named, |r| path_key(&r.path), 0);
+    let mut seen: std::collections::HashSet<String> = rows.iter().map(|r| path_key(&r.path)).collect();
+    tail.retain(|r| seen.insert(path_key(&r.path)));
+    rows.extend(tail);
+    kfind_core::expand::append_new(rows, paths, |r| path_key(&r.path), 0);
+    if limit != 0 {
+        rows.truncate(limit);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
