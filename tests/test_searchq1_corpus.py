@@ -76,3 +76,31 @@ class SearchQ1CorpusTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SearchQ1ScaleTest(unittest.TestCase):
+    """BENCHEV2: 큰 규모 옵션(`--scale N`) — 기본 600문서에 이름만 있는 채움 파일을 더해 정확히 N개를 만든다."""
+
+    def test_scale_writes_exact_count_deterministically(self):
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            first = gen.write_scale_files(Path(a), 900)
+            second = gen.write_scale_files(Path(b), 900)
+            files = sorted(p.relative_to(a).as_posix() for p in (Path(a) / "docs").rglob("*") if p.is_file())
+            self.assertEqual(len(files), 900)
+            self.assertEqual(len(first), 300)  # 기본 600 + 채움 300
+            self.assertEqual([(r.folder, r.name, r.size, r.mtime) for r in first],
+                             [(r.folder, r.name, r.size, r.mtime) for r in second])
+            exts = {r.name.rsplit(".", 1)[-1] for r in first}
+            self.assertTrue({"hwp", "hwpx", "pdf", "xlsx"} <= exts, exts)
+            for r in first[:50]:
+                st = (Path(a) / "docs" / r.folder / r.name).stat()
+                self.assertEqual(st.st_size, r.size)
+                self.assertEqual(int(st.st_mtime), r.mtime)
+            # 채움 파일 이름은 기본 질의 세트의 정답 주제 구를 쓰지 않는다(1위 적중률 평가가 흔들리지 않게).
+            phrases = [t[0] for t in gen.TOPICS]
+            self.assertFalse(any(p in r.name for r in first for p in phrases))
+
+    def test_scale_below_base_is_rejected(self):
+        with tempfile.TemporaryDirectory() as a:
+            with self.assertRaises(ValueError):
+                gen.write_scale_files(Path(a), 100)
