@@ -1590,6 +1590,8 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   Widget _fileSearchTable(List<TimemachineItem> items) {
     final sorted = List<TimemachineItem>.from(items);
     sorted.sort((a, b) {
+      // FOLDERQ1: 경로 일치(낱말 일부가 폴더 이름에만 있음)는 어떤 정렬에서도 이름 일치 뒤에 둔다.
+      if (a.pathMatch != b.pathMatch) return a.pathMatch ? 1 : -1;
       int cmp = 0;
       switch (_fileSortColumn) {
         case 'name':
@@ -1720,7 +1722,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                                     const SizedBox(width: 12),
                                     SizedBox(
                                       width: _fileColumnWidths['size'] ?? 100,
-                                      child: Text(item.kind == 'folder' ? '' : '${sizeKb}KB', overflow: TextOverflow.ellipsis),
+                                      child: Text(item.kind == 'folder' ? (item.fileCount == null ? '' : '파일 ${item.fileCount}개') : '${sizeKb}KB', overflow: TextOverflow.ellipsis),
                                     ),
                                     const SizedBox(width: 12),
                                     SizedBox(

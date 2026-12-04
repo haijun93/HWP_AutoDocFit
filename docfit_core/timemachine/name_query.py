@@ -316,6 +316,87 @@ class NameQuery:
         return (self.matches_name(name, is_dir=is_dir, parent=parent)
                 and self.matches_values(is_dir=is_dir, size=size, mtime=mtime))
 
+    # ── 경로 일치(FOLDERQ1) ──────────────────────────────────────────────
+    def _path_terms(self):
+        """경로 일치에 쓰는 이름 조건: 글자·숫자가 든 낱말, 초성 무늬, 와일드카드 없는 `(a|b)` 묶음.
+
+        나머지(제외·확장자·종류·와일드카드·기호 낱말·크기·날짜)는 항목 자신에만 적용한다(``_rest``).
+        """
+        cached = self.__dict__.get("_path_cache")
+        if cached is None:
+            terms = [("word", word) for word in self.words if any(c.isalnum() for c in word)]
+            terms += [("initials", term) for term in self.initials]
+            groups = [group for group in self.any if not any(term.wild for term in group)]
+            terms += [("any", group) for group in groups]
+            rest = copy.copy(self)
+            rest.words = [word for word in self.words if not any(c.isalnum() for c in word)]
+            rest.initials = []
+            rest.any = [group for group in self.any if any(term.wild for term in group)]
+            cached = self._path_cache = (terms, rest)
+        return cached
+
+    @staticmethod
+    def _term_in(kind, term, folded, compact):
+        if kind == "word":
+            return term in folded
+        if kind == "initials":
+            return term(compact())
+        return any(alt(folded) for alt in term)
+
+    def path_candidate(self, name, parent_folded):
+        """경로 일치가 될 수 있는가(빠른 거르기). ``parent_folded``는 상위 경로 전체(NFC·casefold).
+
+        낱말이 이름에도 상위 경로 글자에도 없으면 False. 초성·묶음은 여기서 거르지 않는다(:meth:`matches_path`).
+        """
+        if self.error:
+            return False
+        terms, _ = self._path_terms()
+        return bool(terms) and all(term in name or term in parent_folded for kind, term in terms if kind == "word")
+
+    def matches_path(self, name, *, is_dir, parent="", scope=""):
+        """경로 일치: 낱말마다 이름이나 조상 폴더 이름 가운데 하나에 들어 있고, 하나 이상은 폴더 이름에만 있다.
+
+        ``name``은 NFC·casefold. ``scope``(조사 폴더·추가 폴더 뿌리)를 주면 그 아래 폴더 이름만 본다(뿌리 자체와
+        그 위 경로의 이름으로 조사 폴더 전체가 나오지 않게). 크기·날짜는 :meth:`matches_values` 로 따로 본다.
+        """
+        if self.error or not parent:
+            return False
+        terms, rest = self._path_terms()
+        if not terms:
+            return False
+        folders = _folders(parent, scope)
+        if not folders:
+            return False
+        in_name = True
+        for kind, term in terms:
+            if self._term_in(kind, term, name, lambda: korean_query.compact(name)):
+                continue
+            in_name = False
+            if not any(self._term_in(kind, term, folder, lambda f=folder: korean_query.compact(f))
+                       for folder in folders):
+                return False
+        # 모든 낱말이 이름에 있으면 이름 일치(또는 다른 조건에 걸린 것)다.
+        return not in_name and rest.matches_name(name, is_dir=is_dir, parent=parent)
+
+    def match_level(self, name, *, is_dir, size, mtime, parent="", scope=""):
+        """1 이름 일치(전과 같음), 2 경로 일치(이름 일치보다 뒤), 0 아님."""
+        if not self.matches_values(is_dir=is_dir, size=size, mtime=mtime):
+            return 0
+        if self.matches_name(name, is_dir=is_dir, parent=parent):
+            return 1
+        return 2 if self.matches_path(name, is_dir=is_dir, parent=parent, scope=scope) else 0
+
+
+def _folders(parent, scope=""):
+    """조상 폴더 이름(NFC·casefold). ``scope`` 안이면 그 아래 이름만, 밖이면 없음."""
+    parts = [part for part in re.split(r"[\\/]", parent) if part]
+    if scope:
+        base = [part.casefold() for part in re.split(r"[\\/]", scope) if part]
+        if [part.casefold() for part in parts[:len(base)]] != base:
+            return []
+        parts = parts[len(base):]
+    return [_fold(part) for part in parts]
+
 
 def _any_of(body):
     if _bare(body, "<") or _bare(body, ">"):
@@ -452,6 +533,7 @@ def relaxed(query):
     if words == query.words:
         return None
     result = copy.copy(query)
+    result.__dict__.pop("_path_cache", None)
     result.words = words
     return result
 

@@ -131,7 +131,13 @@ class _Filter:
         if not isinstance(raw, str) or not isinstance(folder, str) or not raw or not folder:
             return None
         name = unicodedata.normalize("NFC", raw)
-        if excluded_name(name) or not self.query.matches_name(name.casefold(), is_dir=is_dir, parent=folder):
+        if excluded_name(name):
+            return None
+        # FOLDERQ1: 이름 일치가 아니면 경로 일치(낱말 일부가 조사 폴더 아래 폴더 이름에만 있음)인지 본다.
+        path_match = not self.query.matches_name(name.casefold(), is_dir=is_dir, parent=folder)
+        if path_match and not self.query.matches_path(
+                name.casefold(), is_dir=is_dir, parent=folder,
+                scope=next((r for r in self.roots if path_is_within(folder, r)), "")):
             return None
         parent = os.path.abspath(folder.rstrip("\\") + "\\")
         path = os.path.join(parent, raw)
@@ -158,9 +164,16 @@ class _Filter:
             return None
         self.seen.add(key)
         if is_dir:
-            return {"path": path, "name": name, "size": None, "mtime": info.st_mtime,
-                    "extension": "", "is_dir": True, "kind": "folder"}
-        return {"path": path, "name": name, "size": info.st_size, "mtime": info.st_mtime, "extension": extension}
+            row = {"path": path, "name": name, "size": None, "mtime": info.st_mtime,
+                   "extension": "", "is_dir": True, "kind": "folder"}
+            files = item.get("files")
+            if type(files) is int and files >= 0:
+                row["file_count"] = files     # 서비스가 센 폴더 안 파일 수(FOLDERQ1, 새 서비스만)
+        else:
+            row = {"path": path, "name": name, "size": info.st_size, "mtime": info.st_mtime, "extension": extension}
+        if path_match:
+            row["match"] = "path"
+        return row
 
 
 def _collect(ask, query, accept, deadline, query_deadline, rows):
@@ -229,7 +242,10 @@ def search(ask, query, *, roots, extensions, kinds=None, start=None, end=None, s
 
 
 def merge(base, extra, limit):
-    """폴더 먼저, 각각 이름순. 보탤 것이 없으면 본문 색인 결과를 그대로 둔다."""
+    """폴더 먼저, 각각 이름순. 보탤 것이 없으면 본문 색인 결과를 그대로 둔다.
+
+    FOLDERQ1: 경로 일치(``match == "path"``)는 이름 일치 뒤에 둔다(그 안에서 폴더 먼저, 이름순).
+    """
     if not extra:
         return base
     rows = [*base, *extra]
@@ -237,6 +253,8 @@ def merge(base, extra, limit):
     def by_name(row):
         return row["name"].casefold()
 
-    folders = sorted((r for r in rows if r.get("is_dir")), key=by_name)[:min(FOLDER_LIMIT, limit)]
-    files = sorted((r for r in rows if not r.get("is_dir")), key=by_name)
-    return folders + files[:max(0, limit - len(folders))]
+    named = [r for r in rows if r.get("match") != "path"]
+    folders = sorted((r for r in named if r.get("is_dir")), key=by_name)[:min(FOLDER_LIMIT, limit)]
+    files = sorted((r for r in named if not r.get("is_dir")), key=by_name)
+    path_rows = sorted((r for r in rows if r.get("match") == "path"), key=lambda r: (not r.get("is_dir"), by_name(r)))
+    return folders + [*files, *path_rows][:max(0, limit - len(folders))]
