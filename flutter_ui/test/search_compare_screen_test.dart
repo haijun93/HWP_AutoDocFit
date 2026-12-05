@@ -25,6 +25,7 @@ class FakeCompare {
   bool everything;
   final calls = <Map>[];
   String state = 'idle';
+  String failMessage = '';
   int done = 0;
 
   Future<Object?> call(String method, List<Object?> args) async {
@@ -37,7 +38,8 @@ class FakeCompare {
         return ok({
           'enabled': true,
           'state': state,
-          'state_text': state == 'done' ? '비교를 마쳤어요' : '비교하는 중',
+          'state_text': state == 'done' ? '비교를 마쳤어요' : (state == 'failed' ? '비교하지 못했어요' : '비교하는 중'),
+          'message': state == 'failed' ? failMessage : '',
           'running': state == 'running',
           'progress': {'done': done, 'total': 10, 'phase': '측정'},
           if (state == 'done') 'view': doneView,
@@ -137,6 +139,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('search-compare-confirm')), findsOneWidget);
     expect(find.textContaining('선택한 폴더를 읽어 색인을 만들어 비교해요'), findsOneWidget);
+    // BENCHEV4: '이 폴더만'은 안전 장치로 지킨다 — 밖이 보이면 멈춘다는 것과 앱의 임시 시험 폴더도 함께 알린다.
+    expect(find.textContaining('폴더 밖의 파일 이름이 하나라도 보이면 바로 멈추고 임시 색인을 지워요'), findsOneWidget);
+    expect(find.textContaining('앱이 만든 임시 시험 폴더'), findsOneWidget);
     await tester.tap(find.text('그만두기'));
     await tester.pumpAndSettle();
     expect(fake.calls.any((c) => c['action'] == 'start'), isFalse);
@@ -150,6 +155,26 @@ void main() {
     expect(start['folder'], r'C:\합성\폴더');
     fake.state = 'done';
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('범위 위반으로 멈추면 쉬운 말 안내를 오류 색으로 보인다(경로 없음)', (tester) async {
+    final fake = FakeCompare();
+    await pumpScreen(tester, fake);
+    await tester.tap(find.byKey(const ValueKey('search-compare-start')));
+    await tester.pump();
+    await tester.pump();
+    fake.state = 'failed';
+    fake.failMessage = '범위가 맞지 않아 중단했어요. 비교용 프로그램이 고른 범위 밖의 파일 이름까지 읽으려 해서 바로 끄고 임시 색인을 지웠어요. 평소 쓰는 Everything 과 내 파일은 그대로예요.';
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpAndSettle();
+    final status = find.byKey(const ValueKey('search-compare-status'));
+    expect(status, findsOneWidget);
+    final text = tester.widget<Text>(status);
+    expect(text.data, contains('비교하지 못했어요 — 범위가 맞지 않아 중단했어요'));
+    final theme = Theme.of(tester.element(status));
+    expect(text.style?.color, theme.colorScheme.error);
+    expect(find.byKey(const ValueKey('search-compare-table')), findsNothing);
+    expect(find.byKey(const ValueKey('search-compare-cancel')), findsNothing);
   });
 
   testWidgets('경로·파일명 보이기를 켜면 고른 폴더가 보인다', (tester) async {

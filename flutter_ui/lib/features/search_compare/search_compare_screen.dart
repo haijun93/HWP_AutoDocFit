@@ -123,7 +123,8 @@ class _SearchCompareScreenState extends State<SearchCompareScreen> {
           title: const Text('선택한 폴더로 비교할까요?'),
           content: Text(
             '선택한 폴더를 읽어 색인을 만들어 비교해요.\n'
-            '• 몽땅검색과 Everything 이 각각 이 폴더만 새로 색인해요(평소 쓰는 Everything 과 몽땅검색 색인은 그대로예요).\n'
+            '• 몽땅검색과 Everything 이 각각 이 폴더(와 앱이 만든 임시 시험 폴더)만 새로 색인해요. 평소 쓰는 Everything 과 몽땅검색 색인은 그대로예요.\n'
+            '• 비교하는 동안 이 폴더 밖의 파일 이름이 하나라도 보이면 바로 멈추고 임시 색인을 지워요.\n'
             '• 폴더 안 파일은 바꾸지 않아요. 비교가 끝나면 임시 색인을 지워요.\n'
             '• 폴더가 크면 몇 분 걸리고 그동안 CPU 와 디스크를 써요.\n\n'
             '폴더: ${_showPaths ? _folder : '(경로 가림)'}',
@@ -299,6 +300,8 @@ class _SearchCompareScreenState extends State<SearchCompareScreen> {
                 ? '${_state['state_text'] ?? ''} · 질의 $done/$total · ${progress['phase'] ?? ''}'
                 : '${_state['state_text'] ?? ''}${(_state['message'] ?? '') == '' ? '' : ' — ${_state['message']}'}',
             key: const ValueKey('search-compare-status'),
+            // BENCHEV4: 실패(범위 위반 포함)는 오류 색으로 보인다.
+            style: !running && _state['state'] == 'failed' ? TextStyle(color: theme.colorScheme.error) : null,
           ),
         ],
         if (_error != null)

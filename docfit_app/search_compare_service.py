@@ -10,6 +10,8 @@
 - 엔진 프로세스는 '낮은 우선순위'로 띄우고, 이 서비스가 만든 작업 개체(Job)에 넣어 앱이 갑자기 끝나도 함께 끝나게 한다.
   임시 폴더는 끝·취소·실패·앱 종료 때 지운다.
 - 사용자가 퀵몽땅검색 창이나 앱 몽땅검색을 쓰는 동안은 질의를 멈추고 기다린다(양보). 설정을 끄면 바로 취소한다.
+- 색인 범위 안전 장치(BENCHEV4, 도구 쪽): 비교용 엔진이 대상(합성 자료 또는 고른 폴더 + 앱의 임시 시험 폴더) 밖 항목을
+  하나라도 보이거나 전체 항목 수가 맞지 않으면 그 엔진을 끄고 임시 색인을 지운 뒤 '범위가 맞지 않아 중단했어요'로 실패한다.
 - 네트워크 접속 없음.
 - 화면·저장 결과에서 경로·파일명은 기본으로 가린다(`show_paths` 를 켜야 보인다).
 """
@@ -41,6 +43,10 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 KTM_WINDOW_CLASS = "HwpAutoDocFit.MongttangSearch"
 USER_SEARCH_QUIET_S = 5.0
 REALTIME_TOKEN = "benchev2rt"
+
+# BENCHEV4: 비교용 엔진이 대상(합성 자료·고른 폴더) 밖 항목을 색인한 것이 보이면 바로 멈추고 이 문구를 보인다.
+SCOPE_FAILED_TEXT = ("범위가 맞지 않아 중단했어요. 비교용 프로그램이 고른 범위 밖의 파일 이름까지 읽으려 해서 바로 끄고 "
+                     "임시 색인을 지웠어요. 평소 쓰는 Everything 과 내 파일은 그대로예요.")
 
 STATE_TEXT = {
     "idle": "준비됨",
@@ -760,7 +766,10 @@ class SearchCompareService:
         except ServiceError as exc:
             final, message = "failed", str(exc)
         except Exception as exc:  # 측정 도구 오류
-            final, message = "failed", f"비교하지 못했어요: {type(exc).__name__}: {exc}"[:300]
+            if getattr(exc, "scope_violation", False):  # BENCHEV4: 비교용 엔진이 고른 범위 밖을 읽으려 함
+                final, message = "failed", SCOPE_FAILED_TEXT
+            else:
+                final, message = "failed", f"비교하지 못했어요: {type(exc).__name__}: {exc}"[:300]
         self._set(state="cleaning", phase="정리")
         self._kill_children()
         self._remove_work()

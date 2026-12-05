@@ -200,12 +200,13 @@ class IpcClient:  # pragma: no cover - Windows 전용(실제 인스턴스가 있
         return bool(self._send(WM_USER, IPC_IS_DB_LOADED, 0))
 
     def query(self, text: str, max_results: int, sort: str = "name", timeout: float = 30.0,
-              flags: int = REQUEST_NAME | REQUEST_PATH | REQUEST_SIZE | REQUEST_DATE_MODIFIED) -> tuple[int, list[Item]]:
+              flags: int = REQUEST_NAME | REQUEST_PATH | REQUEST_SIZE | REQUEST_DATE_MODIFIED,
+              offset: int = 0) -> tuple[int, list[Item]]:
         if self.target is None:
             raise OSError("인스턴스 창이 없습니다")
         self.next_id += 1
         rid = self.next_id
-        buf = build_query2(int(self.reply), rid, text, max_results, flags, SORTS[sort])
+        buf = build_query2(int(self.reply), rid, text, max_results, flags, SORTS[sort], offset=offset)
         raw = self.ct.create_string_buffer(buf, len(buf))
         cds = self.CDS(COPYDATA_QUERY2W, len(buf), self.ct.cast(raw, self.ct.c_void_p))
         if not self.u.SendMessageW(self.target, WM_COPYDATA, int(self.reply), self.ct.addressof(cds)):

@@ -18,6 +18,10 @@
   --no-auto-names` 로 띄운다(설치본·설치된 색인 서비스·기본 파이프 미사용).
 - 자식 프로세스 환경: DOCFIT_FORBID_REAL_DATA=1, 가짜 USERPROFILE·APPDATA·LOCALAPPDATA, OneDrive 변수 제거.
 - 측정 못 한 값은 None 과 사유로 남긴다(추측 수치 금지).
+- 색인 범위 안전 장치(BENCHEV4): ini 에서 볼륨 자동 포함·NTFS/ReFS 볼륨 목록·파일 목록을 모두 비우고, 설치된 Everything
+  서비스에 붙지 않게 없는 서비스 파이프 이름을 준다. 띄운 직후(경로 없는 건수 질의만으로) 전체 항목 수를 대상 폴더를
+  직접 센 수와 비교하고, 이어 전체 항목·모든 질의 결과의 경로가 대상 폴더 아래인지 확인한다. 회차 끝에도 다시 본다.
+  어긋나면 그 인스턴스만 끝내고 임시 폴더를 지운 뒤 '범위가 맞지 않아 중단했어요'(ScopeViolation)로 비교 전체를 멈춘다.
 """
 from __future__ import annotations
 
@@ -172,6 +176,56 @@ class QResult:
     engine_ms: float | None = None
     narrowed: bool | None = None
     error: str | None = None
+
+
+# ───────────────────────── 색인 범위 안전 장치(BENCHEV4) ─────────────────────────
+# 비교용 엔진은 대상 폴더(합성 폴더 또는 사용자가 고른 폴더 + 앱이 만든 실시간 시험 폴더)만 색인해야 한다.
+# ① 띄운 직후 전체 항목 수(질의 ''·'*' 상한 0 = 경로 없는 건수만)를 대상 폴더를 직접 훑은 수와 비교,
+# ② 그다음 전체 항목·모든 질의 결과의 경로가 대상 폴더 아래인지 확인, ③ 둘 전에는 경로가 담긴 응답을 받지 않는다.
+# 어긋나면 그 엔진 프로세스만 끝내고 그 임시 폴더를 지운 뒤 ScopeViolation 으로 비교 전체를 멈춘다.
+# 오류 문구에는 건수만 넣고 대상 밖 경로·이름은 넣지 않는다(기록·표시 금지).
+
+SCOPE_ABORT_TEXT = "범위가 맞지 않아 중단했어요"
+SCOPE_SLACK = 2  # 대상 폴더 자신·부모 몇 개 정도의 차
+SCOPE_PAGE = 50000  # 전체 경로 확인 때 한 번에 받는 항목 수
+SCOPE_STALL_POLLS = 1000  # 건수가 기대보다 적은 채 이만큼(약 10초+) 안 바뀌면 색인이 끝난 것으로 보고 검사
+
+
+class ScopeViolation(RuntimeError):
+    """비교용 엔진이 대상 폴더 밖을 색인했거나 항목 수가 맞지 않는다. 비교 전체를 멈춘다."""
+
+    scope_violation = True
+
+    def __init__(self, label: str, detail: str):
+        self.engine_label, self.detail = label, detail
+        super().__init__(f"{SCOPE_ABORT_TEXT}: {label} — {detail}")
+
+
+def scope_roots(roots) -> list[str]:
+    return [norm_path(str(r)) for r in roots]
+
+
+def in_scope(full: str, allowed: list[str]) -> bool:
+    """대상 폴더 자신이거나 그 아래인가(앞부분만 같은 형제 폴더·'..' 경로는 밖)."""
+    if not full:
+        return False
+    n = norm_path(full)
+    if "\\..\\" in n + "\\" or n.endswith("\\.."):
+        return False
+    return any(n == a or n.startswith(a + "\\") for a in allowed)
+
+
+def count_entries(root: Path) -> int:
+    """대상 폴더 자신 + 그 아래 폴더·파일 수(이름만 센다, 파일 내용·속성은 읽지 않음)."""
+    n = 1
+    for _dirpath, dirnames, filenames in os.walk(root):
+        n += len(dirnames) + len(filenames)
+    return n
+
+
+def scope_tolerance(expected: int, real: bool) -> int:
+    """합성 자료는 거의 정확히, 사용자 폴더는 측정 중 파일이 바뀔 수 있어 1% 까지(경로 검사는 따로 엄격)."""
+    return max(SCOPE_SLACK, expected // 100) if real else SCOPE_SLACK
 
 
 def to_rel(full: str, root_norm: str) -> str:
@@ -340,6 +394,7 @@ class KfindEngine(Engine):
                        "names_query 요청(연결 1회 = 요청 1건, 길이 접두 JSON). 왕복 = 연결~응답 해석")
         self.proc = None
         self._id = 0
+        self.allowed: list[str] = []  # start 전에는 어떤 결과 경로도 대상으로 보지 않는다
         if not exe.is_file():
             self.available, self.reason = False, f"kfind.exe 없음({exe.name})"
 
@@ -389,6 +444,7 @@ class KfindEngine(Engine):
         self.pid = self.proc.pid
         _child_started(self.proc)
         self.root_norm = norm_path(str(roots[0]))
+        self.allowed = scope_roots(roots)
         r = self._req({"command": "names_build", "roots": [str(p) for p in roots]})
         if r.get("ok") is False:
             raise RuntimeError(f"names_build 실패: {r.get('error')}")
@@ -411,7 +467,11 @@ class KfindEngine(Engine):
         wall = (time.perf_counter() - t0) * 1000
         if "items" not in r:
             return QResult(0, [], wall, error=str(r.get("error", r))[:200])
-        rels = [to_rel(f"{i['dir']}\\{i['name']}" if i.get("dir") else i["name"], self.root_norm) for i in r["items"]]
+        fulls = [f"{i['dir']}\\{i['name']}" if i.get("dir") else i["name"] for i in r["items"]]
+        if not all(in_scope(f, self.allowed) for f in fulls):
+            self.stop()
+            raise ScopeViolation(self.label, "질의 결과에 대상 폴더 밖 항목이 보임")
+        rels = [to_rel(f, self.root_norm) for f in fulls]
         return QResult(int(r.get("total", 0)), rels, wall, r.get("ms"), r.get("narrowed"))
 
     def stop(self):
@@ -434,35 +494,89 @@ class EverythingEngine(Engine):
         self.method = ("설치본 Everything.exe 의 복사본을 -instance 이름·작업 폴더 ini/db 로 띄우고(폴더 색인만), "
                        "그 인스턴스 창에 IPC(WM_COPYDATA QUERY2W)로 질의, 응답 LIST2 해석까지. es.exe·SDK DLL 은 "
                        "이 PC 에 없음")
+        # 설치된 Everything 서비스(관리자 권한으로 볼륨을 직접 읽는 길)에 붙지 않게 없는 파이프 이름을 준다.
+        self.service_pipe = f"docfit-bench-noservice-{uuid.uuid4().hex[:12]}"
         self.proc = None
         self.client = None
         self.version = None
+        self.dir: Path | None = None
+        self.allowed: list[str] = []
+        self.scope_expected = 0
+        self.scope_tol = SCOPE_SLACK
         if not src_exe.is_file():
             self.available, self.reason = False, "Everything.exe 를 찾지 못함"
         elif sys.platform != "win32":
             self.available, self.reason = False, "Windows 가 아님"
+
+    # 드라이브 전체·볼륨을 색인할 수 있는 길은 모두 끈다(BENCHEV4). 키 이름은 설치본 Everything 1.4.1.1032 실행 파일의
+    # 설정 이름 표와 그 판이 종료 때 다시 쓴 ini 로 확인했다(docs/BENCHEV4_RESULT_2026-12-05.md).
+    VOLUME_OFF_KEYS = (
+        "auto_include_fixed_volumes=0", "auto_include_removable_volumes=0",
+        "auto_include_fixed_refs_volumes=0", "auto_include_removable_refs_volumes=0",
+        "ntfs_volume_guids=", "ntfs_volume_paths=", "ntfs_volume_roots=", "ntfs_volume_includes=",
+        "ntfs_volume_include_onlys=", "ntfs_volume_monitors=",
+        "refs_volume_guids=", "refs_volume_paths=", "refs_volume_roots=", "refs_volume_includes=",
+        "refs_volume_include_onlys=", "refs_volume_monitors=",
+        "filelists=",
+    )
 
     def _write_ini(self, roots: list[Path], ini: Path):
         esc = lambda p: str(p).replace("\\", "\\\\")  # noqa: E731 - Everything ini 는 따옴표 안 '\'를 이스케이프로 읽는다
         ini.write_text("\n".join([
             "[Everything]", "app_data=0", "run_as_admin=0", "allow_http_server=0", "allow_etp_server=0",
             "run_in_background=1", "show_tray_icon=0", "check_for_updates_on_startup=0",
-            "auto_include_fixed_volumes=0", "auto_include_removable_volumes=0",
-            "auto_include_fixed_refs_volumes=0", "auto_include_removable_refs_volumes=0",
+            *self.VOLUME_OFF_KEYS, f"service_pipe_name={self.service_pipe}",
             "index_size=1", "index_date_modified=1", "index_folder_size=0",
             "folders=" + ",".join(f'"{esc(p)}"' for p in roots),
             "folder_monitor_changes=" + ",".join("1" for _ in roots), ""]), encoding="utf-8")
+
+    def _abort(self, detail: str):
+        """범위 위반: 우리가 띄운 이 인스턴스만 끝내고 그 임시 폴더를 지운 뒤 멈춘다."""
+        self.stop()
+        if self.dir is not None:
+            for _ in range(20):
+                shutil.rmtree(self.dir, ignore_errors=True)
+                if not self.dir.exists():
+                    break
+                time.sleep(0.1)
+        raise ScopeViolation(self.label, detail)
+
+    def verify_scope(self, extra: int = 0) -> dict:
+        """① 전체 항목 수 비교 → ② 전체 항목 경로가 대상 폴더 아래인지. extra = 실시간 시험 파일 지움이 늦게 반영될 몫."""
+        tot = max(self.client.query("", 0)[0], self.client.query("*", 0)[0])
+        exp, tol = self.scope_expected, self.scope_tol
+        if not (exp - tol <= tot <= exp + tol + extra):
+            self._abort(f"색인 항목 {tot:,}개, 대상 폴더 항목 {exp:,}개(허용 ±{tol})")
+        seen = 0
+        while seen < tot:
+            _, items = self.client.query("", SCOPE_PAGE, "path", flags=ipc.REQUEST_NAME | ipc.REQUEST_PATH,
+                                         offset=seen)
+            if not items:
+                break
+            if not all(in_scope(i.full, self.allowed) for i in items):
+                self._abort("대상 폴더 밖 항목이 보임")
+            seen += len(items)
+        if seen < tot:
+            self._abort(f"전체 항목 {tot:,}개 가운데 {seen:,}개만 확인함")
+        return {"total": tot, "expected": exp, "tolerance": tol, "checked": seen, "outside": 0}
 
     def start(self, roots, expected_entries):
         d = self.work / "everything"
         shutil.rmtree(d, ignore_errors=True)
         d.mkdir(parents=True)
+        self.dir = d
         exe = d / "Everything.exe"
         shutil.copy2(self.src, exe)
         ini = d / f"Everything-{self.instance}.ini"
         self._write_ini(roots, ini)
         self.root_norm = norm_path(str(roots[0]))
+        self.allowed = scope_roots(roots)
+        # 합성 자료는 run_scale 이 훑은 수, 사용자 폴더(real)는 여기서 이름만 세어 기대 건수를 만든다.
+        self.scope_expected = expected_entries or sum(count_entries(Path(r)) for r in roots)
+        self.scope_tol = scope_tolerance(self.scope_expected, real=not expected_entries)
         t0 = time.perf_counter()
+        # 서비스 파이프 이름은 ini(service_pipe_name)로만 준다: 명령줄 '-service-pipe-name' 을 함께 주면 1.4.1.1032 는
+        # 인스턴스를 띄우지 않고 바로 끝난다(BENCHEV4 실측).
         self.proc = subprocess.Popen([str(exe), "-instance", self.instance, "-config", str(ini),
                                       "-db", str(d / "bench.db"), "-startup"], env=child_env(self.work), cwd=str(d),
                                      creationflags=CHILD_CREATIONFLAGS)
@@ -478,18 +592,25 @@ class EverythingEngine(Engine):
         self.version = self.client.version()
         last, stable = -1, 0
         need = 2 if expected_entries else 100  # 실제 폴더(--real)는 항목 수를 모르므로 1초 동안 변화 없음
+        limit_hi = self.scope_expected + self.scope_tol
         while True:
-            tot, _ = self.client.query("", 0)
+            tot, _ = self.client.query("", 0)  # 상한 0: 건수만(경로 없음)
+            if tot > limit_hi:  # 색인 중에도 대상보다 많아지는 즉시 멈춘다(드라이브를 다 훑을 때까지 기다리지 않음)
+                self._abort(f"색인 항목 {tot:,}개가 대상 폴더 항목 {self.scope_expected:,}개(허용 +{self.scope_tol})보다 많음")
             stable = stable + 1 if tot == last else 0
             last = tot
             if tot >= expected_entries and stable >= need:
                 break
+            if expected_entries and stable >= SCOPE_STALL_POLLS:
+                break  # 기대보다 적은 채 멈춤: 아래 범위 검사가 판정한다
             if time.perf_counter() - t0 > 600:
                 raise RuntimeError(f"Everything 색인이 끝나지 않음({tot}/{expected_entries})")
             time.sleep(0.01)
         # 마지막 두 번의 '변화 없음' 확인(각 10ms)은 준비 시간에서 뺀다.
         ready_ms = (time.perf_counter() - t0) * 1000 - 10 * need
-        return {"launch_to_ready_ms": ready_ms, "entries": last, "engine_build_ms": None, "version": self.version}
+        scope = self.verify_scope()
+        return {"launch_to_ready_ms": ready_ms, "entries": last, "engine_build_ms": None, "version": self.version,
+                "scope_check": scope}
 
     def query(self, text, limit, sort="name"):
         t0 = time.perf_counter()
@@ -498,6 +619,8 @@ class EverythingEngine(Engine):
         except Exception as e:
             return QResult(0, [], (time.perf_counter() - t0) * 1000, error=f"{type(e).__name__}: {e}")
         wall = (time.perf_counter() - t0) * 1000
+        if not all(in_scope(i.full, self.allowed) for i in items):
+            self._abort("질의 결과에 대상 폴더 밖 항목이 보임")
         return QResult(tot, [to_rel(i.full, self.root_norm) for i in items], wall)
 
     def stop(self):
@@ -686,6 +809,8 @@ def run_scale(engines: list[Engine], roots: list[Path], cfg: Config, queries: li
                 log(f"  회차 {rnd}: {e.label} 시작·색인")
                 try:
                     info = e.start(roots, expected)
+                except ScopeViolation:
+                    raise  # 범위 위반은 '측정 못 함'이 아니라 비교 전체 중단(아래 finally 가 모든 엔진을 끝낸다)
                 except Exception as err:  # 별도 인스턴스를 못 만들면 그 엔진만 '측정 못 함'
                     e.stop()
                     e.available, e.reason = False, f"시작·색인 실패: {err}"
@@ -758,6 +883,11 @@ def run_scale(engines: list[Engine], roots: list[Path], cfg: Config, queries: li
                 rinfo["realtime"] = realtime_probe(usable, rt_dir, rnd, cfg.realtime_files, cfg.realtime_timeout_s)
             if rnd == 1 and gold:
                 res["top1"] = top1_eval(usable, gold)
+            # 회차 끝에도 범위를 다시 확인한다(측정 중 감시·다시 훑기로 범위가 넓어졌는지).
+            for e in usable:
+                check = getattr(e, "verify_scope", None)
+                if check is not None:
+                    rinfo["index"].setdefault(e.key, {})["scope_check_end"] = check(extra=cfg.realtime_files)
         finally:
             for e in usable:
                 e.stop()
@@ -1109,7 +1239,11 @@ def main(argv=None) -> int:
     if a.no_everything:
         eexe = Path("__no_everything__")
     t0 = time.perf_counter()
-    result = run(cfg, work, kexe, eexe)
+    try:
+        result = run(cfg, work, kexe, eexe)
+    except ScopeViolation as err:
+        print(f"{err}\n비교용 엔진을 끝내고 그 임시 색인을 지웠습니다. 결과는 저장하지 않았습니다.")
+        return 3
     result["elapsed_s"] = time.perf_counter() - t0
     if a.real:
         for d in result["scales"].values():
