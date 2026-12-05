@@ -58,8 +58,11 @@ pub fn relative_time_label(now_unix: u64, then_unix: u64) -> String {
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
-    /// UNIFIED1: 요청 하나로 세 검색 단을 순차 발행한다. 기존 설정은 꺼짐.
+    /// UNIFIED1: 요청 하나로 세 검색 단을 순차 발행한다. SEARCHDEC1(사용자 결정 2026-12-04)부터 기본 켬.
     pub unified_search: bool,
+    /// SEARCHDEC1: 사용자가 설정 화면에서 통합 보기를 직접 골랐다. 예전 판은 이 값을 바꾸는 화면이 없이 모든
+    /// 저장 파일에 기본값(끔)을 자동으로 썼으므로, 이 표시가 없는 파일의 `unified_search`는 새 기본을 따른다.
+    pub unified_search_chosen: bool,
     /// 옛 Ctrl+L 값. `ui_theme`이 없던 파일의 "light"를 옮길 때만 읽는다(QMSDARK1).
     pub theme: String,
     pub hotkey: String,
@@ -89,12 +92,16 @@ pub struct Settings {
     pub related_queries: bool,
     /// SEARCHQ3: 약어를 입력하면 본딧말도 함께 찾는다(기본 켬). 사용자 약어는 `abbreviations.tsv`.
     pub abbreviations: bool,
+    /// BENCHEV3: 검색 성능 비교(몽땅검색 대 Everything) 메뉴. 기본 끔 — 끔이면 메뉴가 없고 아무것도 실행하지 않는다.
+    /// 앱 설정의 `search_compare_everything` 과 같은 뜻(파일이 달라 따로 저장).
+    pub search_compare: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            unified_search: false,
+            unified_search: true,
+            unified_search_chosen: false,
             theme: "dark".into(),
             hotkey: "Ctrl+Alt+Space".into(),
             recent_queries: Vec::new(),
@@ -120,6 +127,7 @@ impl Default for Settings {
             allow_system_folders: false,
             related_queries: false,
             abbreviations: true,
+            search_compare: false,
         }
     }
 }
@@ -142,6 +150,22 @@ impl Settings {
             101..=110 => 110,
             _ => 125,
         }
+    }
+
+    /// 설정 화면에서 통합 보기를 고른다(이후 저장 파일에서도 이 값을 그대로 쓴다).
+    pub fn choose_unified_search(&mut self, on: bool) {
+        self.unified_search = on;
+        self.unified_search_chosen = true;
+    }
+
+    /// SEARCHDEC1: '기본 검색 모드: 파일명' = 파일명을 먼저 찾고 0건(또는 파일명 조회 실패)일 때만 위계·본문을 이어 찾는다.
+    pub fn filename_first(&self) -> bool {
+        self.default_search_mode == "filename"
+    }
+
+    /// 창이 통합 수집기(파일명 > 위계 > 본문, 같은 문서는 한 번)로 찾는가. 아니면 예전 세 갈래(동시에 따로 찾음).
+    pub fn unified_collector(&self) -> bool {
+        self.unified_search || self.filename_first()
     }
 
     pub fn row_height(&self) -> i32 {
@@ -217,6 +241,9 @@ impl Settings {
         let mut settings: Self = serde_json::from_value(value)?;
         if before_ui_theme && settings.theme == "light" {
             settings.ui_theme = "light".into();
+        }
+        if !settings.unified_search_chosen {
+            settings.unified_search = Self::default().unified_search;
         }
         Ok(settings)
     }
@@ -343,6 +370,16 @@ mod tests {
         s.autostart = true;
         let t: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(t, s);
+    }
+    #[test]
+    fn search_compare_is_off_by_default_and_for_old_files() {
+        assert!(!Settings::default().search_compare);
+        let old: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+Space","abbreviations":true}"#).unwrap();
+        assert!(!old.search_compare);
+        let on = Settings { search_compare: true, ..Settings::default() };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"search_compare\":true"));
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), on);
     }
     #[test]
     fn settings_defaults_bound_click_policy() {
@@ -544,6 +581,44 @@ mod tests {
             };
             assert_eq!(s.bounded_ui_scale(), want);
         }
+    }
+    /// SEARCHDEC1(사용자 결정 2026-12-04): 통합 보기는 기본 켬. 사용자가 설정 화면에서 고른 값은 끔·켬 모두 그대로.
+    #[test]
+    fn unified_search_defaults_on_and_keeps_the_users_choice() {
+        assert!(Settings::default().unified_search);
+        assert!(Settings::parse(b"{}").unwrap().unified_search);
+        // 예전 판은 이 값을 바꾸는 화면이 없어 모든 저장 파일에 기본값 false를 자동으로 썼다(사용자가 고른 값이 아님).
+        let legacy = r#"{"unified_search":false,"hotkey":"Alt+F3","recent_queries":["합성 검색어"]}"#;
+        let loaded = Settings::parse(legacy.as_bytes()).unwrap();
+        assert!(loaded.unified_search, "예전 자동 저장값은 새 기본(켬)을 따른다");
+        assert_eq!((loaded.hotkey.as_str(), loaded.recent_queries.len()), ("Alt+F3", 1));
+        // 설정 화면에서 고른 값은 그대로 둔다(끔과 켬 둘 다).
+        for chosen in [false, true] {
+            let json = format!(r#"{{"unified_search":{chosen},"unified_search_chosen":true}}"#);
+            assert_eq!(Settings::parse(json.as_bytes()).unwrap().unified_search, chosen, "{json}");
+        }
+        // 고른 값은 저장했다 읽어도 남는다.
+        let dir = fresh_dir("unified-choice");
+        let path = dir.join("settings.json");
+        let mut s = Settings::default();
+        s.choose_unified_search(false);
+        s.save(&path).unwrap();
+        assert!(!Settings::load(&path).unwrap().unified_search);
+        // 고르지 않은 채 저장한 파일(다른 값 변경·최근 검색 기록)은 계속 새 기본을 따른다.
+        Settings::default().save(&path).unwrap();
+        assert!(Settings::load(&path).unwrap().unified_search);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// SEARCHDEC1: '기본 검색 모드: 파일명'은 파일명을 먼저 찾고 0건일 때만 위계·본문을 이어 찾는다(통합 수집기를 쓴다).
+    #[test]
+    fn filename_first_mode_uses_the_unified_collector() {
+        let mut s = Settings::default();
+        assert!(!s.filename_first());
+        assert!(s.unified_collector());
+        s.choose_unified_search(false);
+        assert!(!s.unified_collector(), "통합을 끈 키워드 모드는 기존 세 갈래");
+        s.default_search_mode = "filename".into();
+        assert!(s.filename_first() && s.unified_collector());
     }
     #[test]
     fn density_maps_to_compact_or_comfortable_row_height() {

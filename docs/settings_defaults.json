@@ -3,6 +3,7 @@
   "shell_menu": false,
   "menu_display_mode": "sidebar",
   "mongttang_search": true,
+  "search_compare_everything": false,
   "file_rename_sendto": false,
   "rust_rename_preview": true,
   "rust_timemachine_scan": true,

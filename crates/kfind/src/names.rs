@@ -30,6 +30,9 @@ use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
 
 pub const MAX_LIMIT: usize = 1000;
+/// FOLDERQ1: 한 응답에서 안의 파일 수를 셀 앞쪽 폴더 수와, 폴더 하나에서 훑을 최대 항목 수(넘으면 `files`를 뺌).
+pub const FILE_COUNT_DIRS: usize = 64;
+pub const FILE_COUNT_SCAN: usize = 200_000;
 /// 한 질의의 `;` 묶음 최대 개수.
 pub const MAX_GROUPS: usize = 8;
 
@@ -463,7 +466,8 @@ impl NamesService {
             return Err(e.into());
         }
         let deny = self.deny_for(sid, names);
-        let opts = Options { limit, sort, deny, hidden, cancel: Some(cancel), ..Default::default() };
+        // FOLDERQ1: 낱말 일부가 조상 폴더 이름에만 있는 '경로 일치'도 이름 일치 뒤에 낸다(상한 PATH_LIMIT).
+        let opts = Options { limit, sort, deny, hidden, cancel: Some(cancel), match_path: true, ..Default::default() };
         let v = names.view();
         let r = {
             let mut ss = self.searchers.lock().map_err(|_| "searchers poisoned")?;
@@ -474,7 +478,21 @@ impl NamesService {
             s.search_groups(&v, names.generation(), &q, &opts).map_err(|e| e.to_string())?
         };
         let search_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let items: Vec<Value> = hits(&v, &r.top).into_iter().map(|h| json!({"name":h.name,"dir":h.dir,"is_dir":h.is_dir,"size":h.size,"mtime":h.mtime})).collect();
+        let mut counted = 0usize;
+        let items: Vec<Value> = hits(&v, &r.top).into_iter().map(|h| {
+            let mut item = json!({"name":h.name,"dir":h.dir,"is_dir":h.is_dir,"size":h.size,"mtime":h.mtime});
+            // FOLDERQ1: 경로 일치 표지와 폴더 안 파일 수(앞쪽 폴더 FILE_COUNT_DIRS개까지, 모르면 뺌).
+            if r.via_path.binary_search(&h.id).is_ok() {
+                item["path_match"] = json!(true);
+            }
+            if h.is_dir && counted < FILE_COUNT_DIRS {
+                counted += 1;
+                if let Some(n) = kfind_names::query::subtree_files(&v, h.id, FILE_COUNT_SCAN) {
+                    item["files"] = json!(n);
+                }
+            }
+            item
+        }).collect();
         Ok(json!({
             "generation": names.generation(), "total": r.total, "items": items, "narrowed": r.narrowed,
             // 화면은 이 값이 없으면(옛 서비스) 확장 문법의 답을 쓰지 않는다.

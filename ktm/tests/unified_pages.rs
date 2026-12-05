@@ -225,7 +225,8 @@ fn stream_publishes_small_names_first_and_stops_on_unproved_higher_tier_or_cance
 fn full_snapshot_path_preserves_the_four_setting_combinations_and_group_evidence() {
     let root = std::env::temp_dir().join(format!("unified2-settings-{}", std::process::id()));
     let corpus = support::Corpus::create(&root).unwrap();
-    assert!(!ktm::settings::Settings::default().unified_search);
+    // SEARCHDEC1: 통합 보기 기본 켬(사용자 결정). 아래 네 조합은 설정 값과 무관하게 같은 원천을 쓴다.
+    assert!(ktm::settings::Settings::default().unified_search);
     for related in [false, true] {
         let mut backend = corpus.backend().unwrap().with_related_queries(related);
         for query in ["2026; 공사 계약", ";2026;; 공사 계약;", "2026; 없는검색어"] {

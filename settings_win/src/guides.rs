@@ -73,6 +73,7 @@ pub const GUIDES: &[(&str, &str, &str, &str)] = &[
     ("shell_menu", "general", "탐색기 우클릭 메뉴", "현재 사용자에게만 등록해요. Windows 11에서는 파일 우클릭 → 더 많은 옵션 표시 → 몽땅파일변환에서 변환할 수 있어요."),
     ("always_on_top", "program", "항상 위에 표시", "앱 창을 다른 창보다 위에 둬요."),
     ("mongttang_search", "general", "퀵몽땅검색 단축키", "Ctrl+Alt+Space를 누르면 어디서든 퀵몽땅검색 창이 떠요. 로그인할 때 자동으로 켜지고, 끄면 상주 프로그램과 자동 실행을 함께 꺼요."),
+    ("search_compare_everything", "general", "검색 성능 비교(Everything)", "내 PC에서 몽땅검색과 Everything 의 검색 속도를 비교해 봅니다. 비교하는 동안 CPU 를 잠깐 씁니다. 켜면 이 설정 화면에 [검색 성능 비교 열기] 단추가 나타나요(앱 설정 창). 끄면 비교 기능은 아무것도 실행하지 않아요."),
     ("hwp_font_folder", "program", "한글 글꼴 폴더", "한글 프로그램의 글꼴 폴더예요. 비우면 자동으로 찾아요."),
     ("developer_mode", "dev", "개발자 모드", "자세한 문서 처리 완료 안내를 표시해요."),
     ("freeze_tracing", "dev", "오류추적", "메인 화면·Tk 응답이 3초 넘게 멈추면 스레드 상태와 최근 API 요청을 기록해요. 기록은 이 PC에만 저장됩니다."),

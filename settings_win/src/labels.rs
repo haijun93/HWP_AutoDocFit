@@ -6,6 +6,7 @@ pub const LABELS: &[(&str, &str)] = &[
     ("library_excluded_folders", "문서뷰·사진뷰 제외 폴더"),
     ("shell_menu", "탐색기 우클릭 메뉴"),
     ("mongttang_search", "퀵몽땅검색 단축키(Ctrl+Alt+Space)"),
+    ("search_compare_everything", "검색 성능 비교(Everything)"),
     ("file_rename_sendto", "탐색기 보내기 메뉴에 파일명 일괄변경 넣기"),
     ("prevent_word_split", "어절 줄 나눔 방지"),
     ("ratio_shrink", "장평 줄이기"),

@@ -29,6 +29,37 @@ class NameQueryCasesTest(unittest.TestCase):
                      if parsed.matches(f["name"].casefold(), is_dir=False, size=f["size"], mtime=noon(f["day"]))]
             self.assertEqual(sorted(found), sorted(want), query)
 
+    def test_shared_folder_path_cases(self):
+        """FOLDERQ1: 경로 일치(폴더 이름 + 파일 이름). 서비스(ktm/tests/query_syntax.rs)와 같은 표."""
+        from docfit_core.timemachine import name_query
+        table = CASES["folders"]
+        root = os.path.join("Z:\\", "synthetic")
+        items = []
+        for item in table["items"]:
+            relative = item.rstrip("/")
+            parent, _, name = relative.rpartition("/")
+            items.append((item, name, os.path.join(root, *parent.split("/")) if parent else root, item.endswith("/")))
+
+        def levels(parsed):
+            found = {1: [], 2: []}
+            for item, name, parent, is_dir in items:
+                level = parsed.match_level(name.casefold(), is_dir=is_dir, size=None if is_dir else 1000,
+                                           mtime=noon(30), parent=parent)
+                if level:
+                    found[level].append(item)
+            return found
+
+        for query, want_name, want_path in table["cases"]:
+            parsed = name_query.parse(query, today=(2026, 11, 30))
+            self.assertIsNone(parsed.error, query)
+            found = levels(parsed)
+            # 이름 일치(1)는 전의 matches 와 같다.
+            self.assertEqual(found[1], [i for i, n, p, d in items if parsed.matches(
+                n.casefold(), is_dir=d, size=None if d else 1000, mtime=noon(30), parent=p)], query)
+            if not found[1] and not found[2] and name_query.relaxed(parsed) is not None:
+                found = levels(name_query.relaxed(parsed))
+            self.assertEqual((sorted(found[1]), sorted(found[2])), (sorted(want_name), sorted(want_path)), query)
+
     def test_unsupported_syntax(self):
         from docfit_core.timemachine import name_query
         for query in CASES["errors"]:
@@ -226,10 +257,16 @@ class TimelineSyntaxTest(unittest.TestCase):
         self.assertEqual(sum(v["total"] for v in self.store.day_counts(
             datetime.fromtimestamp(self.now).year, datetime.fromtimestamp(self.now).month, query="*.pdf").values()), 1)
 
-    def test_plain_query_is_still_one_phrase(self):
+    def test_plain_query_needs_every_word_and_quotes_keep_one_phrase(self):
+        # FOLDERQ2(사용자 승인 2026-12-05): 보통 입력은 '구절 하나'가 아니라 낱말 모두 일치(앱 '이름 찾기'·
+        # 퀵몽땅검색과 같은 규칙)로 바뀌었다. 구절로 찾던 동작은 큰따옴표 입력으로 그대로 확인한다.
         self.assertEqual(self.names("가 계획"), ["가 계획.hwpx"])
-        self.assertEqual(self.names("계획 가"), [])
+        self.assertEqual(self.names("계획 가"), ["가 계획.hwpx"])
+        self.assertEqual(self.names("가 결산"), [])
+        self.assertEqual(self.names('"가 계획"'), ["가 계획.hwpx"])
+        self.assertEqual(self.names('"계획 가"'), [])
         self.assertEqual(self.names("결산_"), ["다 결산_안.hwp"])
+        self.assertEqual(self.names('"결산_"'), ["다 결산_안.hwp"])
 
 
 class TimelineNoticeTest(FileSearchNamesIndexTest):

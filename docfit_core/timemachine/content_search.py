@@ -2391,6 +2391,7 @@ class ContentSearchIndex:
                         "drive": os.path.splitdrive(path)[0].casefold(),
                         "name": name,
                         "name_folded": name.casefold(),
+                        "dir_folded": _nfc(os.path.dirname(path)).casefold(),
                         "size": row["size"],
                         "mtime": row["mtime"],
                         "extension": row["extension"] or Path(path).suffix.lower().lstrip("."),
@@ -2400,49 +2401,86 @@ class ContentSearchIndex:
             folders = folders_all if include_folders and not kinds else []
             out = []
             folder_hits = []
+            # FOLDERQ1: 낱말 일부가 조사 폴더 아래 폴더 이름에만 있는 '경로 일치'는 이름 일치 뒤에 붙인다.
+            path_folders, path_files = [], []
+            folder_cap = min(self.FOLDER_RESULT_LIMIT, limit)
+
+            def scope_of(item):
+                """항목이 든 조사 폴더(경로 일치는 그 아래 폴더 이름만 본다). 조사 폴더 밖이면 False."""
+                if allowed is None:
+                    return ""
+                return next((root for root in allowed
+                             if item["drive"] == os.path.splitdrive(root)[0].casefold()
+                             and path_is_within(item["norm_path"], root)), False)
+
             for folder in folders:
+                if len(folder_hits) >= folder_cap and len(path_folders) >= folder_cap:
+                    break
                 if start is not None and (folder["mtime"] is None or folder["mtime"] < start):
                     continue
                 if end is not None and (folder["mtime"] is None or folder["mtime"] >= end):
                     continue
-                if not parsed.matches(folder["name_folded"], is_dir=True, size=None, mtime=folder["mtime"],
-                                      parent=os.path.dirname(folder["path"])):
+                parent = os.path.dirname(folder["path"])
+                if parsed.matches(folder["name_folded"], is_dir=True, size=None, mtime=folder["mtime"], parent=parent):
+                    level, wanted = 1, folder_hits
+                else:
+                    level, wanted = 2, path_folders
+                if len(wanted) >= folder_cap:
                     continue
-                if allowed is None or any(
-                    folder["drive"] == os.path.splitdrive(root)[0].casefold()
-                    and path_is_within(folder["norm_path"], root)
-                    for root in allowed
-                ):
-                    folder_hits.append({"path": folder["path"], "name": folder["name"], "size": None,
-                                        "mtime": folder["mtime"], "extension": "", "is_dir": True, "kind": "folder"})
-                    if len(folder_hits) >= min(self.FOLDER_RESULT_LIMIT, limit):
-                        break
+                if level == 2 and not parsed.path_candidate(folder["name_folded"], folder["dir_folded"]):
+                    continue
+                scope = scope_of(folder)
+                if scope is False:
+                    continue
+                if level == 2 and not (parsed.matches_values(is_dir=True, size=None, mtime=folder["mtime"])
+                                       and parsed.matches_path(folder["name_folded"], is_dir=True, parent=parent,
+                                                               scope=scope)):
+                    continue
+                row = {"path": folder["path"], "name": folder["name"], "size": None, "mtime": folder["mtime"],
+                       "extension": "", "is_dir": True, "kind": "folder", "file_count": folder["files"]}
+                if level == 2:
+                    row["match"] = "path"
+                wanted.append(row)
             out.extend(folder_hits)
             for entry in entries:
+                if len(out) >= limit:
+                    break
                 if kinds and EXT_KIND.get(os.path.splitext(entry["name"])[1].lower()) not in kinds:
                     continue
                 if start is not None and (entry["mtime"] is None or entry["mtime"] < start):
                     continue
                 if end is not None and (entry["mtime"] is None or entry["mtime"] >= end):
                     continue
-                if not parsed.matches(entry["name_folded"], is_dir=False, size=entry["size"], mtime=entry["mtime"],
-                                      parent=os.path.dirname(entry["path"])):
+                parent = os.path.dirname(entry["path"])
+                if parsed.matches(entry["name_folded"], is_dir=False, size=entry["size"], mtime=entry["mtime"],
+                                  parent=parent):
+                    level = 1
+                elif (len(out) + len(path_folders) + len(path_files) < limit
+                      and parsed.path_candidate(entry["name_folded"], entry["dir_folded"])):
+                    level = 2
+                else:
                     continue
-                if allowed is None or any(
-                    entry["drive"] == os.path.splitdrive(root)[0].casefold()
-                    and path_is_within(entry["norm_path"], root)
-                    for root in allowed
-                ):
-                    out.append({key: entry[key] for key in ("path", "name", "size", "mtime", "extension")})
-                    if len(out) >= limit:
-                        break
+                scope = scope_of(entry)
+                if scope is False:
+                    continue
+                if level == 2 and not (parsed.matches_values(is_dir=False, size=entry["size"], mtime=entry["mtime"])
+                                       and parsed.matches_path(entry["name_folded"], is_dir=False, parent=parent,
+                                                               scope=scope)):
+                    continue
+                row = {key: entry[key] for key in ("path", "name", "size", "mtime", "extension")}
+                if level == 2:
+                    row["match"] = "path"
+                    path_files.append(row)
+                else:
+                    out.append(row)
+            out.extend((path_folders + path_files)[:max(0, limit - len(out))])
         return out
 
     @staticmethod
     def _folder_entries(entries):
         """색인된 문서 경로에서 폴더 목록을 만든다(문서가 든 폴더와 그 위쪽 폴더, 드라이브 뿌리 제외).
 
-        폴더의 수정 시각은 그 아래 문서 중 가장 최근 것이다.
+        폴더의 수정 시각은 그 아래 문서 중 가장 최근 것이고, ``files``는 그 아래 색인된 문서 수다.
         """
         found = {}
         for entry in entries:
@@ -2455,10 +2493,13 @@ class ContentSearchIndex:
                     name = _nfc(os.path.basename(parent))
                     if not name or excluded_name(name):
                         break
-                    found[key] = {"path": parent, "norm_path": key, "name": name, "name_folded": name.casefold(),
-                                  "drive": os.path.splitdrive(parent)[0].casefold(), "mtime": mtime}
+                    found[key] = item = {"path": parent, "norm_path": key, "name": name,
+                                         "name_folded": name.casefold(),
+                                         "dir_folded": _nfc(os.path.dirname(parent)).casefold(),
+                                         "drive": os.path.splitdrive(parent)[0].casefold(), "mtime": mtime, "files": 0}
                 elif mtime is not None and (item["mtime"] is None or mtime > item["mtime"]):
                     item["mtime"] = mtime
+                item["files"] += 1      # 그 아래(하위 폴더 포함) 색인된 문서 수(FOLDERQ1)
                 parent = os.path.dirname(parent)
         return sorted(found.values(), key=lambda f: f["name_folded"])
 

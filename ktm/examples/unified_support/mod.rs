@@ -126,8 +126,10 @@ impl Corpus {
                 &view,
                 self.names.generation(),
                 &groups,
+                // 실제 색인 서비스처럼 경로 일치(FOLDERQ1)를 켠다. 이 말뭉치는 폴더 하나라 결과는 전과 같다.
                 &Options {
                     limit: top,
+                    match_path: true,
                     ..Options::default()
                 },
             )

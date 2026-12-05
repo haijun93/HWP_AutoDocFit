@@ -1,0 +1,413 @@
+{
+ "card": "SEARCHDEC1",
+ "date": "2026-12-04",
+ "base_commit": "6d2969fd",
+ "clock": "SetWindowText 직전 → 첫 파일명 결과의 GDI EndPaint(probe_input_to_names_paint_ms). DWM·물리 키·IME 제외",
+ "corpus": "ktm/examples/unified_support 합성 TXT 1,000개(seed 20261124)·합성 파일명 파이프·본문 mmap. 회차마다 새 코퍼스·새 격리 KTM_TEST_ROOT",
+ "setting": "두 판 모두 통합 보기 켬('전'은 settings.json에 unified_search:true, '후'는 기본값). 기본 검색 모드 키워드",
+ "other_system_load_controlled": false,
+ "other_system_load_note": "측정 중 다른 작업 세션의 rustc 8개·flutter_tester 2~4개·python 6개가 돌고 있었다",
+ "set1_before_then_after_5_rounds": {
+  "예산집행": {
+   "before": [
+    49.52,
+    57.88,
+    87.2,
+    24.23,
+    99.58
+   ],
+   "after": [
+    29.63,
+    28.05,
+    88.65,
+    72.36,
+    148.0
+   ],
+   "median_before": 57.88,
+   "median_after": 72.36,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "2026; 공사 계약": {
+   "before": [
+    27.97,
+    41.16,
+    112.96,
+    30.06,
+    39.54
+   ],
+   "after": [
+    42.93,
+    75.5,
+    117.35,
+    121.77,
+    105.32
+   ],
+   "median_before": 39.54,
+   "median_after": 105.32,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "합성문서": {
+   "before": [
+    35.08,
+    34.98,
+    73.99,
+    48.6,
+    59.65
+   ],
+   "after": [
+    36.24,
+    84.94,
+    144.36,
+    214.07,
+    245.5
+   ],
+   "median_before": 48.6,
+   "median_after": 144.36,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "일반 기록": {
+   "before": [
+    18.07,
+    62.34,
+    131.72,
+    49.58,
+    103.35
+   ],
+   "after": [
+    18.43,
+    58.13,
+    58.04,
+    90.31,
+    109.0
+   ],
+   "median_before": 62.34,
+   "median_after": 58.13,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "없는낱말쿼리": {
+   "before": [
+    19.29,
+    45.81,
+    74.72,
+    41.29,
+    167.73
+   ],
+   "after": [
+    40.46,
+    51.64,
+    46.71,
+    231.55,
+    137.96
+   ],
+   "median_before": 45.81,
+   "median_after": 51.64,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "*.txt": {
+   "before": [
+    29.62,
+    28.59,
+    62.68,
+    93.98,
+    143.41
+   ],
+   "after": [
+    52.36,
+    64.54,
+    64.15,
+    173.61,
+    165.19
+   ],
+   "median_before": 62.68,
+   "median_after": 64.54,
+   "under16_before": 0,
+   "under16_after": 0
+  }
+ },
+ "set2_after_then_before_3_rounds": {
+  "예산집행": {
+   "before": [
+    42.05,
+    49.86,
+    68.0
+   ],
+   "after": [
+    26.44,
+    29.24,
+    26.43
+   ],
+   "median_before": 49.86,
+   "median_after": 26.44,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "2026; 공사 계약": {
+   "before": [
+    67.03,
+    24.98,
+    105.84
+   ],
+   "after": [
+    26.66,
+    52.82,
+    26.73
+   ],
+   "median_before": 67.03,
+   "median_after": 26.73,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "합성문서": {
+   "before": [
+    94.6,
+    29.05,
+    87.1
+   ],
+   "after": [
+    33.19,
+    62.98,
+    31.57
+   ],
+   "median_before": 87.1,
+   "median_after": 33.19,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "일반 기록": {
+   "before": [
+    61.54,
+    59.17,
+    112.69
+   ],
+   "after": [
+    17.17,
+    21.86,
+    24.0
+   ],
+   "median_before": 61.54,
+   "median_after": 21.86,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "없는낱말쿼리": {
+   "before": [
+    34.82,
+    16.59,
+    130.51
+   ],
+   "after": [
+    17.63,
+    25.37,
+    17.68
+   ],
+   "median_before": 34.82,
+   "median_after": 17.68,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "*.txt": {
+   "before": [
+    99.28,
+    26.79,
+    120.66
+   ],
+   "after": [
+    28.63,
+    31.09,
+    27.62
+   ],
+   "median_before": 99.28,
+   "median_after": 28.63,
+   "under16_before": 0,
+   "under16_after": 0
+  }
+ },
+ "set3_alternating_6_rounds": {
+  "예산집행": {
+   "before": [
+    26.31,
+    32.37,
+    55.12,
+    73.53,
+    62.33,
+    24.68
+   ],
+   "after": [
+    32.85,
+    66.47,
+    66.76,
+    172.69,
+    27.15,
+    30.35
+   ],
+   "median_before": 43.75,
+   "median_after": 49.66,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "2026; 공사 계약": {
+   "before": [
+    25.81,
+    50.36,
+    62.83,
+    68.67,
+    61.97,
+    22.89
+   ],
+   "after": [
+    34.47,
+    108.02,
+    99.82,
+    179.57,
+    31.8,
+    51.26
+   ],
+   "median_before": 56.17,
+   "median_after": 75.54,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "합성문서": {
+   "before": [
+    30.65,
+    77.87,
+    48.59,
+    77.06,
+    57.23,
+    30.53
+   ],
+   "after": [
+    64.74,
+    80.22,
+    45.8,
+    99.25,
+    77.97,
+    52.03
+   ],
+   "median_before": 52.91,
+   "median_after": 71.36,
+   "under16_before": 0,
+   "under16_after": 0
+  },
+  "일반 기록": {
+   "before": [
+    17.38,
+    15.71,
+    65.85,
+    105.73,
+    37.71,
+    15.11
+   ],
+   "after": [
+    21.37,
+    59.14,
+    67.63,
+    210.86,
+    31.99,
+    63.34
+   ],
+   "median_before": 27.54,
+   "median_after": 61.24,
+   "under16_before": 2,
+   "under16_after": 0
+  },
+  "없는낱말쿼리": {
+   "before": [
+    17.3,
+    17.34,
+    56.51,
+    228.5,
+    96.94,
+    15.11
+   ],
+   "after": [
+    21.4,
+    34.68,
+    103.54,
+    131.81,
+    24.26,
+    80.76
+   ],
+   "median_before": 36.93,
+   "median_after": 57.72,
+   "under16_before": 1,
+   "under16_after": 0
+  },
+  "*.txt": {
+   "before": [
+    26.07,
+    49.01,
+    51.72,
+    86.02,
+    56.07,
+    25.52
+   ],
+   "after": [
+    56.08,
+    105.44,
+    177.06,
+    56.37,
+    30.51,
+    45.07
+   ],
+   "median_before": 50.37,
+   "median_after": 56.22,
+   "under16_before": 0,
+   "under16_after": 0
+  }
+ },
+ "pooled_14_rounds": {
+  "예산집행": {
+   "median_before": 52.49,
+   "median_after": 31.6,
+   "min_before": 24.23,
+   "min_after": 26.43,
+   "n": 14
+  },
+  "2026; 공사 계약": {
+   "median_before": 45.76,
+   "median_after": 64.16,
+   "min_before": 22.89,
+   "min_after": 26.66,
+   "n": 14
+  },
+  "합성문서": {
+   "median_before": 52.91,
+   "median_after": 71.35,
+   "min_before": 29.05,
+   "min_after": 31.57,
+   "n": 14
+  },
+  "일반 기록": {
+   "median_before": 60.36,
+   "median_after": 58.09,
+   "min_before": 15.11,
+   "min_after": 17.17,
+   "n": 14
+  },
+  "없는낱말쿼리": {
+   "median_before": 43.55,
+   "median_after": 43.59,
+   "min_before": 15.11,
+   "min_after": 17.63,
+   "n": 14
+  },
+  "*.txt": {
+   "median_before": 53.89,
+   "median_after": 56.22,
+   "min_before": 25.52,
+   "min_after": 27.62,
+   "n": 14
+  }
+ },
+ "paired": {
+  "pairs": 84,
+  "after_slower_pairs": 56,
+  "median_difference_ms": 7.6
+ }
+}

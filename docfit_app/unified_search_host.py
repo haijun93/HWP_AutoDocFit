@@ -50,6 +50,14 @@ class UnifiedSearchHost:
         self._latest = None
         self._sequence = 0
         self._started = 0.0
+        self._available = None
+
+    def available(self):
+        """앱에 통합 검색을 지원하는 ktm.exe가 있는가(SEARCHDEC1: 없으면 화면은 기존 3탭). 한 번만 확인한다."""
+        if self._available is None:
+            exe = self._executable()
+            self._available = exe is not None and bool(self._supported(exe))
+        return self._available
 
     def _publish(self, event):
         """현재 세대의 응답만 남긴다(늦게 온 옛 검색은 버린다). 호출자가 잠금을 잡는다."""

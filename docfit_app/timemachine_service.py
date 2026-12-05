@@ -206,7 +206,7 @@ class TimemachineService:
     def _defaults(cls):
         return {"roots": default_roots(), "time_mode": "max", "enabled": False, "extensions": list(DEFAULT_EXTENSIONS), "rust_content_index": True,
                 "search_engine": "kfind",
-                "search_backend_mode": "sqlite", "unified_view": False,
+                "search_backend_mode": "sqlite", "unified_view": True,
                 "idle_indexing": True, "idle_seconds": DEFAULT_IDLE_SECONDS}
 
     def _search_engine(self):
@@ -943,11 +943,17 @@ class TimemachineService:
         if len(extra) != len(stored_extra):
             bad.append("extra_name_folders")
         realtime = value("realtime_index", lambda v: type(v) is bool, False)
+        # SEARCHDEC2(사용자 승인 2026-12-05): 통합 보기는 사용자가 칩에서 직접 고른 값(표시 unified_view_user_set)만
+        # 존중한다. 예전 판은 설정을 저장할 때마다 unified_view(대개 false)를 자동으로 함께 썼으므로 표시가 없는
+        # 값은 고른 것이 아니라고 보고 새 기본(켬)으로 읽는다. 파일은 읽을 때 해석만 하고 고치지 않는다.
+        unified_chosen = data.get("unified_view_user_set") is True and type(data.get("unified_view")) is bool
         settings = {**({"extra_name_folders": extra} if extra else {}),
                     **({"realtime_index": True} if realtime else {}),
+                    **({"unified_view_user_set": True} if unified_chosen else {}),
                     "roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                     "search_engine": engine, "rust_content_index": rust_content_index,
-                    "unified_view": data.get("unified_view") is True, **cls._idle_values(data, defaults)}
+                    "unified_view": data["unified_view"] if unified_chosen
+                    else defaults["unified_view"], **cls._idle_values(data, defaults)}
         return settings, not bad
 
     @staticmethod
@@ -1557,6 +1563,14 @@ class TimemachineService:
             seen_paths=[item["path"] for item in items if item.get("path")], limit=limit)
         return file_name_index.merge(items, rows, limit)
 
+    def _unified_available(self):
+        check = getattr(self.unified_host, "available", None)
+        try:
+            return bool(check()) if callable(check) else True
+        except Exception:  # 확인 실패는 '없음'으로 본다(3탭으로 연다).
+            logging.getLogger(__name__).debug("통합 검색 프로그램 확인 실패", exc_info=True)
+            return False
+
     def _unified(self, action, payload):
         """통합 보기(파일명 > 위계 > 본문). 기존 3탭의 검색·설정에는 영향을 주지 않는다."""
         if action == "unified_view_set":
@@ -1565,7 +1579,7 @@ class TimemachineService:
                 raise ValueError("설정 값을 확인해 주세요.")
             # 화면 선택만 저장한다. 색인·감시 설정을 다시 적용하지 않는다.
             with self._settings_lock:
-                settings = dict(self._settings, unified_view=enabled)
+                settings = dict(self._settings, unified_view=enabled, unified_view_user_set=True)
                 self._save_settings(settings)
                 self._settings = settings
             if not enabled:
@@ -1636,8 +1650,12 @@ class TimemachineService:
         if action == "status":
             return self._status()
         if action == "settings_get" or (action == "settings" and not payload):
+            # SEARCHDEC1: 통합 보기가 기본 켬이어도 통합 검색 프로그램(ktm.exe)이 없거나 예전 판이면 화면은 기존 3탭으로
+            # 연다. 저장한 값은 바꾸지 않는다(프로그램이 갖춰지면 다시 통합 보기).
+            available = self._unified_available()
             return {"ok": True, "settings": dict(self._settings, roots=list(self._settings["roots"]), search_engine=self._search_engine(),
-                                                 **self._offline_status())}
+                                                 unified_view=bool(self._settings.get("unified_view", True)) and available,
+                                                 unified_available=available, **self._offline_status())}
         if action in ("settings_set", "settings"):
             roots = self._validate_roots(payload.get("roots"),
                                          {self._root_key(root) for root in self._settings["roots"]})
@@ -1653,7 +1671,7 @@ class TimemachineService:
             settings = {"roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                         "search_engine": payload.get("search_engine", self._search_engine()),
                         "rust_content_index": rust_content_index, "idle_indexing": idle_enabled,
-                        "idle_seconds": idle_seconds, "unified_view": self._settings.get("unified_view", False)}
+                        "idle_seconds": idle_seconds, "unified_view": self._settings.get("unified_view", True)}
             if settings["search_engine"] not in {"legacy", "kfind", "shadow"}:
                 raise ValueError("검색 엔진을 확인해 주세요.")
             # 보내지 않으면 지금 목록을 지킨다. 비어 있으면 키를 두지 않는다(기본 없음).
@@ -1669,6 +1687,8 @@ class TimemachineService:
                 raise ValueError("실시간 색인은 설치한 앱에서만 켤 수 있습니다.")
             if realtime:
                 settings["realtime_index"] = True
+            if self._settings.get("unified_view_user_set") is True:  # 칩에서 고른 표시는 다른 설정 저장에도 남긴다.
+                settings["unified_view_user_set"] = True
             with self._settings_lock:
                 old_roots = list(self._settings["roots"])
                 old_engine = self._search_engine()
@@ -1836,7 +1856,9 @@ class TimemachineService:
             items = [{"id": row["id"], "name": row["name"], "kind": row["kind"],
                       "size": row["size"], "mtime": row["mtime"], "ctime": row["ctime"],
                       "work_time": row["work_time"], "flags": row["flags"], "cloud": row["cloud"],
-                      "folder": os.path.dirname(row["path"])} for row in rows]
+                      "folder": os.path.dirname(row["path"]),
+                      # FOLDERQ2: 낱말 일부가 폴더 이름에만 있는 '경로 일치'(이름 일치 뒤에 온다).
+                      **({"match": "path"} if row.get("match") == "path" else {})} for row in rows]
             return {"ok": True, "items": items, **({"query_notice": notice} if notice else {})}
         if action in ("day_counts", "hour_density"):
             filters = self._filter_args(payload)

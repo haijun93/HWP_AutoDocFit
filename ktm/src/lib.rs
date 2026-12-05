@@ -1,5 +1,6 @@
 pub mod abbrev;
 pub mod backend;
+pub mod compare;
 pub mod actions;
 pub mod app_host;
 pub mod export;

@@ -250,18 +250,24 @@ class ContentSearchTests(unittest.TestCase):
         self.index.index_file(other)
 
         found = self.index.search_files("도장공사", roots=[str(self.root)])
-        self.assertEqual([(r["name"], r.get("is_dir", False)) for r in found],
-                         [("(3) 도장공사_관광안내센터 2곳", True)])
+        # FOLDERQ1(사용자 지시 2026-12-04): 폴더 이름에 든 낱말로 그 안 문서도 '경로 일치'로 이름 일치 뒤에 나온다.
+        self.assertEqual([(r["name"], r.get("is_dir", False), r.get("match")) for r in found],
+                         [("(3) 도장공사_관광안내센터 2곳", True, None), ("합의각서.txt", False, "path")])
         self.assertEqual(found[0]["kind"], "folder")
         self.assertEqual(os.path.normcase(found[0]["path"]), os.path.normcase(str(project)))
         self.assertIsNone(found[0]["size"])
-        # 위쪽 폴더도 이름으로 찾고, 폴더가 파일보다 앞에 온다.
+        self.assertEqual(found[0]["file_count"], 1)
+        # 위쪽 폴더도 이름으로 찾고, 폴더가 파일보다 앞에 온다. 폴더 이름 + 파일 이름 질의는 경로 일치로 파일을 찾는다
+        # (FOLDERQ1 전에는 0건).
         mixed = self.index.search_files("공사계약 합의각서", roots=[str(self.root)])
-        self.assertEqual(mixed, [])
+        self.assertEqual([(r["name"], r.get("match")) for r in mixed], [("합의각서.txt", "path")])
         names = [(r["name"], r.get("is_dir", False)) for r in self.index.search_files("공사", roots=[str(self.root)])]
-        self.assertEqual(names, [("###공사계약", True), ("(3) 도장공사_관광안내센터 2곳", True)])
-        # 폴더 검색을 끄면 파일만, 기간 필터는 폴더 안 문서의 최근 수정 시각으로 본다.
-        self.assertEqual(self.index.search_files("공사", roots=[str(self.root)], include_folders=False), [])
+        self.assertEqual(names, [("###공사계약", True), ("(3) 도장공사_관광안내센터 2곳", True),
+                                 ("합의각서.txt", False)])
+        # 폴더 검색을 끄면 파일만(경로 일치 파일은 남는다), 기간 필터는 폴더 안 문서의 최근 수정 시각으로 본다.
+        self.assertEqual([r["name"] for r in self.index.search_files(
+            "공사", roots=[str(self.root)], include_folders=False)], ["합의각서.txt"])
+        self.assertEqual(self.index.search_files("메모 공사", roots=[str(self.root)]), [])
         far_future = os.path.getmtime(doc) + 10 ** 6
         self.assertEqual(self.index.search_files("공사", roots=[str(self.root)], start=far_future), [])
         # 조사 폴더 밖 폴더는 나오지 않는다.

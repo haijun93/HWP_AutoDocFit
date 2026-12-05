@@ -13,12 +13,14 @@
   sents.tsv    문서번호<TAB>문단<TAB>위계<TAB>문장
   queries.tsv  질의번호<TAB>유형<TAB>엔진(name|body|hier)<TAB>질의<TAB>정답 문서번호(쉼표)
 `--queries-only PATH`는 queries.tsv만 그 경로에 쓴다(저장소의 `bench/searchq1/queries.tsv`).
+`--scale N`(BENCHEV2)은 기본 600문서에 이름·크기·날짜만 있는 채움 파일을 더해 파일 수를 정확히 N개로 만든다.
 
-python scripts/searchq1_corpus.py --out <폴더>
+python scripts/searchq1_corpus.py --out <폴더> [--scale 10000]
 """
 from __future__ import annotations
 
 import argparse
+import os
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -441,15 +443,92 @@ def write_corpus(out: Path) -> tuple[list[Doc], list[Q]]:
     return docs, qs
 
 
+# BENCHEV2 큰 규모 옵션: 기본 600문서에 '이름만 의미 있는' 채움 파일을 더한다. 채움 이름은 TOPICS 의 주제 구를
+# 쓰지 않아 SEARCHQ1 정답(1위 적중률)이 흔들리지 않는다. 크기·고친 날짜는 결정적으로 정해 size:·dm: 질의에 쓴다.
+FILLER_SEED = SEED + 1
+FILLER_WORDS = ["예산 집행", "인사 발령", "물품 구매", "출장 복명", "교육 훈련", "민원 처리", "청사 관리", "시설 점검",
+                "홍보물 제작", "용역 계약", "회계 결산", "직원 복무", "업무 인수인계", "통계 조사", "위원회 운영",
+                "자체 감사", "보안 점검", "기록물 이관", "협업 과제", "적극행정 사례"]
+FILLER_TAILS = ["보고서", "계획", "결과", "현황", "검토", "회의자료", "공문", "명단", "집계표", "안내"]
+FILLER_EXTS = ["hwp", "hwp", "hwpx", "hwpx", "pdf", "pdf", "xlsx", "docx", "txt", "pptx", "zip"]
+FILLER_PER_FOLDER = 250
+FILLER_T0 = 1704034800  # 2024-01-01 00:00 (UTC+9)
+FILLER_SPAN = 1064 * 86400  # ~2026-11-30 까지
+
+
+@dataclass
+class Filler:
+    folder: str  # docs/ 아래 상대 폴더('/' 구분)
+    name: str
+    size: int
+    mtime: int
+
+
+def filler_records(count: int) -> list[Filler]:
+    rng = random.Random(FILLER_SEED)
+    out: list[Filler] = []
+    for i in range(count):
+        inst = INSTITUTIONS[i % len(INSTITUTIONS)]
+        dept = DEPTS[(i // len(INSTITUTIONS)) % len(DEPTS)]
+        bucket = i // FILLER_PER_FOLDER
+        year = 2024 + bucket % 3
+        folder = f"{inst}/{dept}/{year}/일반/묶음{bucket:04d}"
+        word, tail, ext = rng.choice(FILLER_WORDS), rng.choice(FILLER_TAILS), rng.choice(FILLER_EXTS)
+        ver = rng.choice(VERSIONS)
+        style = rng.randrange(5)
+        if style == 0:
+            name = f"{date_text(rng, year)}_{word} {tail}{ver}_{i:06d}.{ext}"
+        elif style == 1:
+            name = f"{year}년 {word} {tail}({i:06d}){ver}.{ext}"
+        elif style == 2:
+            name = f"[{dept}] {word}_{tail}_{i:06d}.{ext}"
+        elif style == 3:
+            name = f"Report_{year}_{i:06d}_{tail}.{ext}"
+        else:
+            name = f"{word}{tail} 붙임{i % 9 + 1}-{i:06d}.{ext}"
+        roll = rng.random()
+        size = rng.randint(100_000, 2_000_000) if roll < 0.002 else rng.randint(0, 4096)
+        mtime = FILLER_T0 + rng.randrange(FILLER_SPAN)
+        out.append(Filler(folder, name, size, mtime))
+    return out
+
+
+def write_scale_files(out: Path, total: int) -> list[Filler]:
+    """기본 말뭉치(600문서)를 쓰고 파일 수가 정확히 `total`이 되도록 채움 파일을 더한다. 채움 기록을 돌려준다."""
+    base = len(build_docs())
+    if total < base:
+        raise ValueError(f"--scale 은 기본 문서 수({base}) 이상이어야 합니다")
+    write_corpus(out)
+    fillers = filler_records(total - base)
+    made: set[Path] = set()
+    for r in fillers:
+        path = out / "docs" / r.folder / r.name
+        if path.parent not in made:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            made.add(path.parent)
+        with open(path, "wb") as f:
+            if r.size:
+                f.truncate(r.size)
+        os.utime(path, (r.mtime, r.mtime))
+    with open(out / "fillers.tsv", "w", encoding="utf-8", newline="\n") as f:
+        for r in fillers:
+            f.write(f"{r.folder}\t{r.name}\t{r.size}\t{r.mtime}\n")
+    return fillers
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, help="말뭉치를 쓸 폴더")
     ap.add_argument("--queries-only", type=Path, help="queries.tsv 만 이 경로에 쓴다")
+    ap.add_argument("--scale", type=int, help="파일 수(기본 600 이상, 예 10000·100000). 채움 파일은 이름·크기·날짜만")
     args = ap.parse_args(argv)
     if args.queries_only:
         args.queries_only.parent.mkdir(parents=True, exist_ok=True)
         args.queries_only.write_text(queries_tsv(build_queries(build_docs())), encoding="utf-8", newline="\n")
-    if args.out:
+    if args.out and args.scale:
+        fillers = write_scale_files(args.out, args.scale)
+        print(f"files={args.scale} fillers={len(fillers)} out={args.out}")
+    elif args.out:
         docs, qs = write_corpus(args.out)
         print(f"docs={len(docs)} queries={len(qs)} out={args.out}")
     if not args.out and not args.queries_only:

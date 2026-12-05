@@ -27,6 +27,7 @@ import time
 import unicodedata
 from dataclasses import dataclass
 
+from docfit_core.timemachine import name_query
 from docfit_core.timemachine.rules import EXT_KIND, Rules, excluded_name
 
 MAX_FOLDERS = 10
@@ -469,7 +470,8 @@ class ExtraNameFolders:
                query=None):
         """메모리의 목록에서 이름에 낱말이 모두 든 항목. 디스크를 건드리지 않는다.
 
-        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)가 확장 문법이거나 제외 낱말이 있으면 그 조건으로 거른다.
+        ``words``는 NFC·casefold 한 낱말. ``query``(:mod:`name_query`)를 주면 낱말을 포함한 모든 조건을 그 해석으로
+        거른다(비교형 일치, SEARCHDEC1). 주지 않으면 낱말을 글자 그대로 찾는다.
         반환 ``(rows, truncated)``: 폴더 먼저·각각 이름순으로 ``limit`` 개까지.
         """
         # 확장 문법이 아니어도 `-낱말` 제외가 있으면 그 조건으로 거른다(QMINUS1).
@@ -481,11 +483,19 @@ class ExtraNameFolders:
         seen = {folder_key(p) for p in seen_paths}
         first, *others = sorted(words, key=len, reverse=True) or [""]
         found = []
-        for _, entries, offline in self._snapshot():
+        # FOLDERQ1: 낱말 일부가 추가 폴더 아래 폴더 이름에만 있는 '경로 일치'는 이름 일치 뒤에 둔다.
+        paths = query if query is not None else name_query.parse(" ".join(words))
+        for root, entries, offline in self._snapshot():
             for folded, raw, parent, is_dir, size, mtime in entries:
-                if first not in folded or (others and not all(word in folded for word in others)):
-                    continue
-                if extended and not query.matches(folded, is_dir=is_dir, size=size, mtime=mtime, parent=parent):
+                # SEARCHDEC1: 낱말도 해석한 질의로 견준다(색인 서비스와 같은 비교형: 띄어쓰기·기호 무시).
+                if query is not None:
+                    name_ok = query.matches(folded, is_dir=is_dir, size=size, mtime=mtime, parent=parent)
+                else:
+                    name_ok = not (first not in folded or (others and not all(word in folded for word in others)))
+                path_match = not name_ok
+                if path_match and not (paths.path_candidate(folded, parent.casefold())
+                                       and paths.matches_values(is_dir=is_dir, size=size, mtime=mtime)
+                                       and paths.matches_path(folded, is_dir=is_dir, parent=parent, scope=root)):
                     continue
                 if is_dir:
                     if kinds:
@@ -496,12 +506,12 @@ class ExtraNameFolders:
                     continue
                 if end is not None and mtime >= end:
                     continue
-                found.append((not is_dir, folded, raw, parent, size, mtime, offline))
+                found.append((path_match, not is_dir, folded, raw, parent, size, mtime, offline))
         # 겹치는 것(이미 있는 결과·서로 포함하는 추가 폴더)을 빼도 limit 개가 남게 넉넉히 고른다.
         wanted_count = 2 * limit + len(seen) + 1
         rows = []
-        for is_file, folded, raw, parent, size, mtime, offline in heapq.nsmallest(
-                wanted_count, found, key=operator.itemgetter(0, 1)):
+        for path_match, is_file, folded, raw, parent, size, mtime, offline in heapq.nsmallest(
+                wanted_count, found, key=operator.itemgetter(0, 1, 2)):
             path = os.path.join(parent, raw)
             key = folder_key(path)
             if key in seen:
@@ -513,6 +523,8 @@ class ExtraNameFolders:
                    "extension": os.path.splitext(folded)[1].lstrip(".") if is_file else "", "offline": offline}
             if not is_file:
                 row.update(is_dir=True, kind="folder")
+            if path_match:
+                row["match"] = "path"
             rows.append(row)
         return rows, len(found) > wanted_count
 

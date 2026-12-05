@@ -1,0 +1,680 @@
+{
+ "_note": "FOLDERQ2 타임라인 이름 검색 전후(합성 200,000행, 메모리 SQLite, 질의마다 5회 중앙값, 전·후 번갈아 2회). 전=기준 커밋 a9e2a2e6 의 store.py",
+ "results": [
+  {
+   "query": "보고서",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.97,
+    1.74
+   ],
+   "after_ms": [
+    2.18,
+    1.17
+   ],
+   "before_rows": 73,
+   "after_rows": 73,
+   "after_path_rows": 0
+  },
+  {
+   "query": "보고서",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    2.7,
+    4.27
+   ],
+   "after_ms": [
+    6.46,
+    4.29
+   ],
+   "before_rows": 200,
+   "after_rows": 200,
+   "after_path_rows": 0
+  },
+  {
+   "query": "보고서",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    2.57,
+    4.27
+   ],
+   "after_ms": [
+    4.69,
+    4.05
+   ],
+   "before_rows": 200,
+   "after_rows": 200,
+   "after_path_rows": 0
+  },
+  {
+   "query": "보고서",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    21.58,
+    32.29
+   ],
+   "after_ms": [
+    26.81,
+    25.1
+   ],
+   "before_rows": 2241,
+   "after_rows": 2241,
+   "after_path_rows": null
+  },
+  {
+   "query": "보고서",
+   "what": "count 전체",
+   "before_ms": [
+    245.28,
+    393.07
+   ],
+   "after_ms": [
+    394.79,
+    276.49
+   ],
+   "before_rows": 27468,
+   "after_rows": 27468,
+   "after_path_rows": null
+  },
+  {
+   "query": "예산 집행",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.56,
+    1.06
+   ],
+   "after_ms": [
+    2.42,
+    1.59
+   ],
+   "before_rows": 0,
+   "after_rows": 23,
+   "after_path_rows": 23
+  },
+  {
+   "query": "예산 집행",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    19.85,
+    29.72
+   ],
+   "after_ms": [
+    80.15,
+    38.56
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 200
+  },
+  {
+   "query": "예산 집행",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    244.68,
+    417.31
+   ],
+   "after_ms": [
+    684.0,
+    465.24
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 200
+  },
+  {
+   "query": "예산 집행",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    20.04,
+    64.56
+   ],
+   "after_ms": [
+    49.22,
+    36.13
+   ],
+   "before_rows": 0,
+   "after_rows": 530,
+   "after_path_rows": null
+  },
+  {
+   "query": "예산 집행",
+   "what": "count 전체",
+   "before_ms": [
+    243.58,
+    898.29
+   ],
+   "after_ms": [
+    588.1,
+    417.27
+   ],
+   "before_rows": 0,
+   "after_rows": 6127,
+   "after_path_rows": null
+  },
+  {
+   "query": "민원 회신",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.72,
+    1.98
+   ],
+   "after_ms": [
+    1.88,
+    1.25
+   ],
+   "before_rows": 0,
+   "after_rows": 9,
+   "after_path_rows": 9
+  },
+  {
+   "query": "민원 회신",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    20.07,
+    55.42
+   ],
+   "after_ms": [
+    43.32,
+    32.79
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 200
+  },
+  {
+   "query": "민원 회신",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    246.93,
+    903.83
+   ],
+   "after_ms": [
+    548.5,
+    389.26
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 200
+  },
+  {
+   "query": "민원 회신",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    20.48,
+    83.5
+   ],
+   "after_ms": [
+    43.04,
+    30.12
+   ],
+   "before_rows": 0,
+   "after_rows": 255,
+   "after_path_rows": null
+  },
+  {
+   "query": "민원 회신",
+   "what": "count 전체",
+   "before_ms": [
+    246.93,
+    910.51
+   ],
+   "after_ms": [
+    521.72,
+    368.06
+   ],
+   "before_rows": 0,
+   "after_rows": 3140,
+   "after_path_rows": null
+  },
+  {
+   "query": "홍보 memo_00014",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.73,
+    1.92
+   ],
+   "after_ms": [
+    2.2,
+    0.92
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "홍보 memo_00014",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    20.0,
+    94.68
+   ],
+   "after_ms": [
+    35.26,
+    25.18
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "홍보 memo_00014",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    242.07,
+    1055.94
+   ],
+   "after_ms": [
+    405.48,
+    306.52
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "홍보 memo_00014",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    20.1,
+    95.48
+   ],
+   "after_ms": [
+    34.0,
+    24.91
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": null
+  },
+  {
+   "query": "홍보 memo_00014",
+   "what": "count 전체",
+   "before_ms": [
+    247.57,
+    936.54
+   ],
+   "after_ms": [
+    437.97,
+    304.94
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": null
+  },
+  {
+   "query": "memo_00014",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.64,
+    1.93
+   ],
+   "after_ms": [
+    1.91,
+    1.25
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "memo_00014",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    21.03,
+    74.83
+   ],
+   "after_ms": [
+    45.09,
+    36.25
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "memo_00014",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    247.61,
+    728.13
+   ],
+   "after_ms": [
+    536.69,
+    450.81
+   ],
+   "before_rows": 1,
+   "after_rows": 1,
+   "after_path_rows": 0
+  },
+  {
+   "query": "memo_00014",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    20.45,
+    38.23
+   ],
+   "after_ms": [
+    47.21,
+    37.06
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": null
+  },
+  {
+   "query": "memo_00014",
+   "what": "count 전체",
+   "before_ms": [
+    245.5,
+    471.92
+   ],
+   "after_ms": [
+    567.09,
+    450.4
+   ],
+   "before_rows": 1,
+   "after_rows": 1,
+   "after_path_rows": null
+  },
+  {
+   "query": "없는이름",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.65,
+    1.9
+   ],
+   "after_ms": [
+    1.55,
+    0.78
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "없는이름",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    19.91,
+    45.93
+   ],
+   "after_ms": [
+    27.58,
+    23.35
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "없는이름",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    245.15,
+    383.39
+   ],
+   "after_ms": [
+    340.72,
+    279.98
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": 0
+  },
+  {
+   "query": "없는이름",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    20.31,
+    27.18
+   ],
+   "after_ms": [
+    27.44,
+    23.54
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": null
+  },
+  {
+   "query": "없는이름",
+   "what": "count 전체",
+   "before_ms": [
+    245.94,
+    378.6
+   ],
+   "after_ms": [
+    340.69,
+    285.52
+   ],
+   "before_rows": 0,
+   "after_rows": 0,
+   "after_path_rows": null
+  },
+  {
+   "query": "*.hwp",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    6.94,
+    7.69
+   ],
+   "after_ms": [
+    6.01,
+    4.75
+   ],
+   "before_rows": 77,
+   "after_rows": 77,
+   "after_path_rows": 0
+  },
+  {
+   "query": "*.hwp",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    20.22,
+    20.54
+   ],
+   "after_ms": [
+    15.61,
+    12.87
+   ],
+   "before_rows": 200,
+   "after_rows": 200,
+   "after_path_rows": 0
+  },
+  {
+   "query": "*.hwp",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    16.44,
+    26.39
+   ],
+   "after_ms": [
+    15.48,
+    13.4
+   ],
+   "before_rows": 200,
+   "after_rows": 200,
+   "after_path_rows": 0
+  },
+  {
+   "query": "*.hwp",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    164.32,
+    244.63
+   ],
+   "after_ms": [
+    170.25,
+    139.23
+   ],
+   "before_rows": 2303,
+   "after_rows": 2303,
+   "after_path_rows": null
+  },
+  {
+   "query": "*.hwp",
+   "what": "count 전체",
+   "before_ms": [
+    2063.75,
+    2458.46
+   ],
+   "after_ms": [
+    2098.42,
+    1769.69
+   ],
+   "before_rows": 28353,
+   "after_rows": 28353,
+   "after_path_rows": null
+  },
+  {
+   "query": "\"결과 보고\"",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    5.29,
+    3.5
+   ],
+   "after_ms": [
+    2.8,
+    4.51
+   ],
+   "before_rows": 0,
+   "after_rows": 70,
+   "after_path_rows": 70
+  },
+  {
+   "query": "\"결과 보고\"",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    147.69,
+    115.82
+   ],
+   "after_ms": [
+    85.05,
+    86.3
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 200
+  },
+  {
+   "query": "\"결과 보고\"",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    1535.95,
+    1372.19
+   ],
+   "after_ms": [
+    1105.3,
+    833.99
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 200
+  },
+  {
+   "query": "\"결과 보고\"",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    123.22,
+    106.98
+   ],
+   "after_ms": [
+    71.6,
+    59.7
+   ],
+   "before_rows": 0,
+   "after_rows": 2017,
+   "after_path_rows": null
+  },
+  {
+   "query": "\"결과 보고\"",
+   "what": "count 전체",
+   "before_ms": [
+    1582.41,
+    1318.29
+   ],
+   "after_ms": [
+    866.22,
+    702.08
+   ],
+   "before_rows": 0,
+   "after_rows": 25042,
+   "after_path_rows": null
+  },
+  {
+   "query": "보고서를",
+   "what": "range 하루 첫 쪽",
+   "before_ms": [
+    0.77,
+    0.56
+   ],
+   "after_ms": [
+    1.65,
+    1.2
+   ],
+   "before_rows": 0,
+   "after_rows": 73,
+   "after_path_rows": 0
+  },
+  {
+   "query": "보고서를",
+   "what": "range 한 달 첫 쪽",
+   "before_ms": [
+    23.86,
+    20.92
+   ],
+   "after_ms": [
+    5.09,
+    4.05
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 0
+  },
+  {
+   "query": "보고서를",
+   "what": "range 전체 첫 쪽",
+   "before_ms": [
+    291.4,
+    243.39
+   ],
+   "after_ms": [
+    5.05,
+    4.0
+   ],
+   "before_rows": 0,
+   "after_rows": 200,
+   "after_path_rows": 0
+  },
+  {
+   "query": "보고서를",
+   "what": "day_counts 한 달",
+   "before_ms": [
+    22.71,
+    19.95
+   ],
+   "after_ms": [
+    28.26,
+    24.2
+   ],
+   "before_rows": 0,
+   "after_rows": 2241,
+   "after_path_rows": null
+  },
+  {
+   "query": "보고서를",
+   "what": "count 전체",
+   "before_ms": [
+    289.01,
+    244.43
+   ],
+   "after_ms": [
+    321.4,
+    275.07
+   ],
+   "before_rows": 0,
+   "after_rows": 27468,
+   "after_path_rows": null
+  }
+ ]
+}

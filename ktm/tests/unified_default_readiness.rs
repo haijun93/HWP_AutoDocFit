@@ -1,6 +1,7 @@
 //! UNIFIED3: 통합 보기를 기본으로 켤 때의 위험(옛 서비스, 서비스 없음, 색인 중, 빈 색인, 0건)을 앱 경로
 //! (`app_host::collect`, 파일명 실패에도 위계·본문을 보임)와 퀵몽땅검색 창 경로(`unified::collect`, 파일명이
-//! 실패하면 아래 단을 확정하지 않음)에서 같은 가짜 서비스로 재현한다. 기본값은 바꾸지 않는다(근거만).
+//! 실패하면 아래 단을 확정하지 않음)에서 같은 가짜 서비스로 재현한다. SEARCHDEC1에서 기본 켬으로 바꾸면서
+//! 창도 파일명 실패 때 위계·본문을 보이게 했다(`unified::window_options`).
 //! 시험 전용 이름의 파이프와 합성 업무 문서 색인만 쓴다.
 #![cfg(windows)]
 use ktm::app_host::{self, Pages, Start};
@@ -104,11 +105,12 @@ fn app(service: Service, query: &str, index: &std::path::Path) -> Value {
     }
 }
 
-/// 퀵몽땅검색 창 경로(창의 작업 스레드와 같은 원천 호출): (단별 개수, 오류 수, 미완료).
+/// 퀵몽땅검색 창 경로(창의 작업 스레드와 같은 원천 호출·같은 수집 옵션): (단별 개수, 오류 수, 미완료).
 fn window(service: Service, query: &str, backend: &mut Backend) -> ([usize; 3], usize, bool) {
     let pipe = serve(service);
     let content = unified::content_query(query);
-    let session = unified::collect(80, &AtomicBool::new(false), |kind, top| {
+    // SEARCHDEC1: 통합 보기 기본 켬(파일명 먼저 모드 아님)의 창 옵션.
+    let session = unified::collect_opts(80, &AtomicBool::new(false), unified::window_options(false), |kind, top| {
         if kind == ResultKind::Names {
             let rows = unified::fetch_names(&pipe, query, None, None, None, "relevance", top, true)?;
             return Ok(Answer { rows, ..Answer::default() });
@@ -165,8 +167,10 @@ fn default_on_risks_are_reproduced_for_app_and_quick_window() {
                     // 옛 서비스는 날 오류 대신 다시 설치하라는 안내를 보인다.
                     assert!(page["errors"][0].as_str().unwrap().contains("예전 버전"), "{page}");
                 }
-                // 창은 파일명이 실패하면 위계·본문을 확정하지 않는다: 본문에 있는 문서도 0건이 된다.
-                assert_eq!(totals, [0, 0, 0], "{service:?}");
+                // SEARCHDEC1: 기본 켬 전 선행 조건(UNIFIED3 판정표 '창: 미달'). 전에는 창이 파일명 실패 때 위계·본문을
+                // 확정하지 않아 본문에 있는 문서도 0건이었다([0, 0, 0]). 이제 앱·기존 3탭처럼 본문 문서를 보이고,
+                // 미완료·파일명 사유는 그대로 남긴다.
+                assert_eq!(totals, [0, 0, 1], "{service:?}");
                 assert!(errors >= 1 && incomplete, "{service:?}");
             }
         }

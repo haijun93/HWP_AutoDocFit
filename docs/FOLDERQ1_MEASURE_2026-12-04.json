@@ -1,0 +1,1520 @@
+{
+ "card": "FOLDERQ1",
+ "date": "2026-12-04",
+ "base_commit": "6d2969fd",
+ "engine_bench": {
+  "tool": "kfind/names/examples/folderq1_bench.rs (250 files/folder, 11 rounds, off/on alternating)",
+  "note": "p50 ms. off = match_path false (이전과 같은 경로), on = 경로 일치. peak_extra = 질의 하나의 힙 최고치 증가(KB).",
+  "first_version_before_speedup": [
+   {
+    "items": 2008042,
+    "build_s": 5.7,
+    "index_heap_bytes": 176259568,
+    "rounds": 11,
+    "threads": 8
+   },
+   {
+    "kind": "이름만",
+    "query": "보고서",
+    "mode": "top1000",
+    "total_off": 333339,
+    "total_on": 343339,
+    "path_in_top": 0,
+    "p50_off": 102.86,
+    "max_off": 138.06,
+    "p50_on": 290.6,
+    "max_on": 369.0,
+    "peak_extra_off_kb": 4363,
+    "peak_extra_on_kb": 4363
+   },
+   {
+    "kind": "이름만",
+    "query": "보고서",
+    "mode": "snapshot",
+    "total_off": 333339,
+    "total_on": 343339,
+    "path_in_top": 10000,
+    "p50_off": 377.85,
+    "max_off": 636.89,
+    "p50_on": 860.51,
+    "max_on": 1160.1,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "예산 집행",
+    "mode": "top1000",
+    "total_off": 334933,
+    "total_on": 344933,
+    "path_in_top": 0,
+    "p50_off": 71.47,
+    "max_off": 154.68,
+    "p50_on": 778.15,
+    "max_on": 1022.37,
+    "peak_extra_off_kb": 4371,
+    "peak_extra_on_kb": 12423
+   },
+   {
+    "kind": "이름만",
+    "query": "예산 집행",
+    "mode": "snapshot",
+    "total_off": 334933,
+    "total_on": 344933,
+    "path_in_top": 10000,
+    "p50_off": 351.58,
+    "max_off": 709.27,
+    "p50_on": 951.57,
+    "max_on": 1532.15,
+    "peak_extra_off_kb": 16784,
+    "peak_extra_on_kb": 18451
+   },
+   {
+    "kind": "이름만",
+    "query": "memo_00012",
+    "mode": "top1000",
+    "total_off": 17,
+    "total_on": 17,
+    "path_in_top": 0,
+    "p50_off": 2.93,
+    "max_off": 3.73,
+    "p50_on": 5.83,
+    "max_on": 8.1,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "memo_00012",
+    "mode": "snapshot",
+    "total_off": 17,
+    "total_on": 17,
+    "path_in_top": 0,
+    "p50_off": 2.93,
+    "max_off": 4.46,
+    "p50_on": 5.63,
+    "max_on": 10.75,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "공사계약 ext:hwpx",
+    "mode": "top1000",
+    "total_off": 333333,
+    "total_on": 333333,
+    "path_in_top": 0,
+    "p50_off": 52.17,
+    "max_off": 87.43,
+    "p50_on": 50.26,
+    "max_on": 144.38,
+    "peak_extra_off_kb": 4363,
+    "peak_extra_on_kb": 4363
+   },
+   {
+    "kind": "이름만",
+    "query": "공사계약 ext:hwpx",
+    "mode": "snapshot",
+    "total_off": 333333,
+    "total_on": 333333,
+    "path_in_top": 0,
+    "p50_off": 348.34,
+    "max_off": 460.33,
+    "p50_on": 350.0,
+    "max_on": 488.95,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "*.hwp",
+    "mode": "top1000",
+    "total_off": 333334,
+    "total_on": 333334,
+    "path_in_top": 0,
+    "p50_off": 85.18,
+    "max_off": 112.85,
+    "p50_on": 83.17,
+    "max_on": 116.66,
+    "peak_extra_off_kb": 4364,
+    "peak_extra_on_kb": 4364
+   },
+   {
+    "kind": "이름만",
+    "query": "*.hwp",
+    "mode": "snapshot",
+    "total_off": 333334,
+    "total_on": 333334,
+    "path_in_top": 0,
+    "p50_off": 292.36,
+    "max_off": 672.83,
+    "p50_on": 383.5,
+    "max_on": 514.61,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "없는이름",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 5.18,
+    "max_off": 6.13,
+    "p50_on": 10.81,
+    "max_on": 15.42,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "없는이름",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 6.07,
+    "max_off": 17.86,
+    "p50_on": 13.69,
+    "max_on": 25.63,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "민원 보고서",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 1000,
+    "p50_off": 6.9,
+    "max_off": 14.68,
+    "p50_on": 157.89,
+    "max_on": 255.3,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 2720
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "민원 보고서",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 10000,
+    "p50_off": 6.57,
+    "max_off": 7.85,
+    "p50_on": 159.49,
+    "max_on": 232.48,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 6082
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "2026 민원 회신 계약",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 1000,
+    "p50_off": 3.88,
+    "max_off": 27.13,
+    "p50_on": 190.53,
+    "max_on": 347.38,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 718
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "2026 민원 회신 계약",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 10000,
+    "p50_off": 7.55,
+    "max_off": 34.86,
+    "p50_on": 255.03,
+    "max_on": 363.96,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 884
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "홍보 memo_00012",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.96,
+    "max_off": 3.68,
+    "p50_on": 17.16,
+    "max_on": 18.54,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 12
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "홍보 memo_00012",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 3.08,
+    "max_off": 3.99,
+    "p50_on": 16.92,
+    "max_on": 21.07,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 12
+   },
+   {
+    "kind": "폴더만",
+    "query": "인사",
+    "mode": "top1000",
+    "total_off": 5,
+    "total_on": 10005,
+    "path_in_top": 995,
+    "p50_off": 2.61,
+    "max_off": 3.75,
+    "p50_on": 38.21,
+    "max_on": 50.75,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 1109
+   },
+   {
+    "kind": "폴더만",
+    "query": "인사",
+    "mode": "snapshot",
+    "total_off": 5,
+    "total_on": 10005,
+    "path_in_top": 10000,
+    "p50_off": 2.7,
+    "max_off": 3.15,
+    "p50_on": 226.69,
+    "max_on": 292.92,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 8084
+   },
+   {
+    "kind": "폴더만",
+    "query": "민원 회신",
+    "mode": "top1000",
+    "total_off": 1600,
+    "total_on": 11600,
+    "path_in_top": 0,
+    "p50_off": 9.7,
+    "max_off": 75.9,
+    "p50_on": 495.15,
+    "max_on": 1003.27,
+    "peak_extra_off_kb": 74,
+    "peak_extra_on_kb": 11399
+   },
+   {
+    "kind": "폴더만",
+    "query": "민원 회신",
+    "mode": "snapshot",
+    "total_off": 1600,
+    "total_on": 11600,
+    "path_in_top": 10000,
+    "p50_off": 36.2,
+    "max_off": 79.5,
+    "p50_on": 934.06,
+    "max_on": 1371.48,
+    "peak_extra_off_kb": 74,
+    "peak_extra_on_kb": 13302
+   },
+   {
+    "kind": "큰 폴더",
+    "query": "업무자료",
+    "mode": "top1000",
+    "total_off": 1,
+    "total_on": 10001,
+    "path_in_top": 999,
+    "p50_off": 32.96,
+    "max_off": 64.04,
+    "p50_on": 249.91,
+    "max_on": 330.49,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 1014
+   },
+   {
+    "kind": "큰 폴더",
+    "query": "업무자료",
+    "mode": "snapshot",
+    "total_off": 1,
+    "total_on": 10001,
+    "path_in_top": 10000,
+    "p50_off": 3.14,
+    "max_off": 12.67,
+    "p50_on": 1177.1,
+    "max_on": 1458.48,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 13194
+   }
+  ],
+  "final_run1": [
+   {
+    "items": 2008042,
+    "build_s": 2.6,
+    "index_heap_bytes": 176259568,
+    "rounds": 11,
+    "threads": 8
+   },
+   {
+    "kind": "이름만",
+    "query": "보고서",
+    "mode": "top1000",
+    "total_off": 333339,
+    "total_on": 333339,
+    "path_in_top": 0,
+    "p50_off": 56.27,
+    "max_off": 107.16,
+    "p50_on": 51.89,
+    "max_on": 119.15,
+    "peak_extra_off_kb": 4363,
+    "peak_extra_on_kb": 4363
+   },
+   {
+    "kind": "이름만",
+    "query": "보고서",
+    "mode": "snapshot",
+    "total_off": 333339,
+    "total_on": 343339,
+    "path_in_top": 10000,
+    "p50_off": 167.5,
+    "max_off": 267.93,
+    "p50_on": 181.12,
+    "max_on": 235.75,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "예산 집행",
+    "mode": "top1000",
+    "total_off": 334933,
+    "total_on": 334933,
+    "path_in_top": 0,
+    "p50_off": 41.03,
+    "max_off": 47.99,
+    "p50_on": 40.25,
+    "max_on": 100.11,
+    "peak_extra_off_kb": 4371,
+    "peak_extra_on_kb": 4371
+   },
+   {
+    "kind": "이름만",
+    "query": "예산 집행",
+    "mode": "snapshot",
+    "total_off": 334933,
+    "total_on": 344933,
+    "path_in_top": 10000,
+    "p50_off": 190.02,
+    "max_off": 218.96,
+    "p50_on": 232.3,
+    "max_on": 266.93,
+    "peak_extra_off_kb": 16784,
+    "peak_extra_on_kb": 16784
+   },
+   {
+    "kind": "이름만",
+    "query": "memo_00012",
+    "mode": "top1000",
+    "total_off": 17,
+    "total_on": 17,
+    "path_in_top": 0,
+    "p50_off": 3.01,
+    "max_off": 3.37,
+    "p50_on": 5.97,
+    "max_on": 6.35,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "memo_00012",
+    "mode": "snapshot",
+    "total_off": 17,
+    "total_on": 17,
+    "path_in_top": 0,
+    "p50_off": 3.0,
+    "max_off": 3.73,
+    "p50_on": 6.03,
+    "max_on": 6.44,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "공사계약 ext:hwpx",
+    "mode": "top1000",
+    "total_off": 333333,
+    "total_on": 333333,
+    "path_in_top": 0,
+    "p50_off": 30.37,
+    "max_off": 35.61,
+    "p50_on": 31.67,
+    "max_on": 40.02,
+    "peak_extra_off_kb": 4363,
+    "peak_extra_on_kb": 4363
+   },
+   {
+    "kind": "이름만",
+    "query": "공사계약 ext:hwpx",
+    "mode": "snapshot",
+    "total_off": 333333,
+    "total_on": 333333,
+    "path_in_top": 0,
+    "p50_off": 155.86,
+    "max_off": 174.17,
+    "p50_on": 162.54,
+    "max_on": 186.94,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "*.hwp",
+    "mode": "top1000",
+    "total_off": 333334,
+    "total_on": 333334,
+    "path_in_top": 0,
+    "p50_off": 87.18,
+    "max_off": 95.27,
+    "p50_on": 88.99,
+    "max_on": 97.92,
+    "peak_extra_off_kb": 4364,
+    "peak_extra_on_kb": 4364
+   },
+   {
+    "kind": "이름만",
+    "query": "*.hwp",
+    "mode": "snapshot",
+    "total_off": 333334,
+    "total_on": 333334,
+    "path_in_top": 0,
+    "p50_off": 255.36,
+    "max_off": 337.05,
+    "p50_on": 266.41,
+    "max_on": 322.57,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "없는이름",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.99,
+    "max_off": 3.13,
+    "p50_on": 6.03,
+    "max_on": 6.94,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "없는이름",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.99,
+    "max_off": 3.46,
+    "p50_on": 6.1,
+    "max_on": 6.71,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "민원 보고서",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 1000,
+    "p50_off": 6.27,
+    "max_off": 6.85,
+    "p50_on": 51.63,
+    "max_on": 53.38,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 1874
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "민원 보고서",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 10000,
+    "p50_off": 6.35,
+    "max_off": 7.32,
+    "p50_on": 55.82,
+    "max_on": 69.87,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 4036
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "2026 민원 회신 계약",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 1000,
+    "p50_off": 3.31,
+    "max_off": 4.56,
+    "p50_on": 110.09,
+    "max_on": 122.91,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 557
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "2026 민원 회신 계약",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 10000,
+    "p50_off": 3.9,
+    "max_off": 4.48,
+    "p50_on": 106.88,
+    "max_on": 116.71,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 712
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "홍보 memo_00012",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 3.0,
+    "max_off": 3.88,
+    "p50_on": 15.15,
+    "max_on": 17.15,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 14
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "홍보 memo_00012",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.99,
+    "max_off": 3.14,
+    "p50_on": 14.61,
+    "max_on": 15.6,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 14
+   },
+   {
+    "kind": "폴더만",
+    "query": "인사",
+    "mode": "top1000",
+    "total_off": 5,
+    "total_on": 10005,
+    "path_in_top": 995,
+    "p50_off": 2.98,
+    "max_off": 3.17,
+    "p50_on": 9.73,
+    "max_on": 10.22,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 1067
+   },
+   {
+    "kind": "폴더만",
+    "query": "인사",
+    "mode": "snapshot",
+    "total_off": 5,
+    "total_on": 10005,
+    "path_in_top": 10000,
+    "p50_off": 3.07,
+    "max_off": 3.51,
+    "p50_on": 10.35,
+    "max_on": 11.02,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 4258
+   },
+   {
+    "kind": "폴더만",
+    "query": "민원 회신",
+    "mode": "top1000",
+    "total_off": 1600,
+    "total_on": 1600,
+    "path_in_top": 0,
+    "p50_off": 4.25,
+    "max_off": 4.67,
+    "p50_on": 4.33,
+    "max_on": 4.83,
+    "peak_extra_off_kb": 74,
+    "peak_extra_on_kb": 74
+   },
+   {
+    "kind": "폴더만",
+    "query": "민원 회신",
+    "mode": "snapshot",
+    "total_off": 1600,
+    "total_on": 11600,
+    "path_in_top": 10000,
+    "p50_off": 5.01,
+    "max_off": 5.53,
+    "p50_on": 44.77,
+    "max_on": 51.27,
+    "peak_extra_off_kb": 74,
+    "peak_extra_on_kb": 6789
+   },
+   {
+    "kind": "큰 폴더",
+    "query": "업무자료",
+    "mode": "top1000",
+    "total_off": 1,
+    "total_on": 10001,
+    "path_in_top": 999,
+    "p50_off": 2.94,
+    "max_off": 3.12,
+    "p50_on": 14.55,
+    "max_on": 15.14,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 1042
+   },
+   {
+    "kind": "큰 폴더",
+    "query": "업무자료",
+    "mode": "snapshot",
+    "total_off": 1,
+    "total_on": 10001,
+    "path_in_top": 10000,
+    "p50_off": 3.04,
+    "max_off": 3.16,
+    "p50_on": 16.58,
+    "max_on": 19.94,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 17162
+   }
+  ],
+  "final_run2": [
+   {
+    "items": 2008042,
+    "build_s": 1.8,
+    "index_heap_bytes": 176259568,
+    "rounds": 11,
+    "threads": 8
+   },
+   {
+    "kind": "이름만",
+    "query": "보고서",
+    "mode": "top1000",
+    "total_off": 333339,
+    "total_on": 333339,
+    "path_in_top": 0,
+    "p50_off": 33.75,
+    "max_off": 37.05,
+    "p50_on": 34.73,
+    "max_on": 38.97,
+    "peak_extra_off_kb": 4363,
+    "peak_extra_on_kb": 4363
+   },
+   {
+    "kind": "이름만",
+    "query": "보고서",
+    "mode": "snapshot",
+    "total_off": 333339,
+    "total_on": 343339,
+    "path_in_top": 10000,
+    "p50_off": 162.75,
+    "max_off": 171.59,
+    "p50_on": 171.9,
+    "max_on": 180.68,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "예산 집행",
+    "mode": "top1000",
+    "total_off": 334933,
+    "total_on": 334933,
+    "path_in_top": 0,
+    "p50_off": 38.42,
+    "max_off": 44.98,
+    "p50_on": 38.35,
+    "max_on": 55.02,
+    "peak_extra_off_kb": 4371,
+    "peak_extra_on_kb": 4371
+   },
+   {
+    "kind": "이름만",
+    "query": "예산 집행",
+    "mode": "snapshot",
+    "total_off": 334933,
+    "total_on": 344933,
+    "path_in_top": 10000,
+    "p50_off": 207.6,
+    "max_off": 256.04,
+    "p50_on": 237.28,
+    "max_on": 368.82,
+    "peak_extra_off_kb": 16784,
+    "peak_extra_on_kb": 16784
+   },
+   {
+    "kind": "이름만",
+    "query": "memo_00012",
+    "mode": "top1000",
+    "total_off": 17,
+    "total_on": 17,
+    "path_in_top": 0,
+    "p50_off": 3.16,
+    "max_off": 3.46,
+    "p50_on": 6.3,
+    "max_on": 6.75,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "memo_00012",
+    "mode": "snapshot",
+    "total_off": 17,
+    "total_on": 17,
+    "path_in_top": 0,
+    "p50_off": 3.18,
+    "max_off": 3.35,
+    "p50_on": 6.21,
+    "max_on": 6.75,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "공사계약 ext:hwpx",
+    "mode": "top1000",
+    "total_off": 333333,
+    "total_on": 333333,
+    "path_in_top": 0,
+    "p50_off": 33.89,
+    "max_off": 40.07,
+    "p50_on": 32.76,
+    "max_on": 38.88,
+    "peak_extra_off_kb": 4363,
+    "peak_extra_on_kb": 4363
+   },
+   {
+    "kind": "이름만",
+    "query": "공사계약 ext:hwpx",
+    "mode": "snapshot",
+    "total_off": 333333,
+    "total_on": 333333,
+    "path_in_top": 0,
+    "p50_off": 136.38,
+    "max_off": 141.37,
+    "p50_on": 141.23,
+    "max_on": 166.36,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "*.hwp",
+    "mode": "top1000",
+    "total_off": 333334,
+    "total_on": 333334,
+    "path_in_top": 0,
+    "p50_off": 75.29,
+    "max_off": 116.63,
+    "p50_on": 74.73,
+    "max_on": 116.58,
+    "peak_extra_off_kb": 4364,
+    "peak_extra_on_kb": 4364
+   },
+   {
+    "kind": "이름만",
+    "query": "*.hwp",
+    "mode": "snapshot",
+    "total_off": 333334,
+    "total_on": 333334,
+    "path_in_top": 0,
+    "p50_off": 185.67,
+    "max_off": 211.8,
+    "p50_on": 190.07,
+    "max_on": 199.82,
+    "peak_extra_off_kb": 16752,
+    "peak_extra_on_kb": 16752
+   },
+   {
+    "kind": "이름만",
+    "query": "없는이름",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.86,
+    "max_off": 3.09,
+    "p50_on": 5.59,
+    "max_on": 6.27,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "이름만",
+    "query": "없는이름",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.81,
+    "max_off": 3.12,
+    "p50_on": 5.73,
+    "max_on": 6.19,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 10
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "민원 보고서",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 1000,
+    "p50_off": 5.73,
+    "max_off": 6.36,
+    "p50_on": 45.35,
+    "max_on": 52.31,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 1887
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "민원 보고서",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 10000,
+    "p50_off": 5.5,
+    "max_off": 6.64,
+    "p50_on": 45.88,
+    "max_on": 54.26,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 4036
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "2026 민원 회신 계약",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 1000,
+    "p50_off": 3.98,
+    "max_off": 4.55,
+    "p50_on": 103.87,
+    "max_on": 111.3,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 544
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "2026 민원 회신 계약",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 10000,
+    "path_in_top": 10000,
+    "p50_off": 3.9,
+    "max_off": 5.16,
+    "p50_on": 103.2,
+    "max_on": 112.7,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 711
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "홍보 memo_00012",
+    "mode": "top1000",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.89,
+    "max_off": 3.53,
+    "p50_on": 13.82,
+    "max_on": 19.06,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 14
+   },
+   {
+    "kind": "폴더+파일",
+    "query": "홍보 memo_00012",
+    "mode": "snapshot",
+    "total_off": 0,
+    "total_on": 0,
+    "path_in_top": 0,
+    "p50_off": 2.93,
+    "max_off": 3.24,
+    "p50_on": 13.97,
+    "max_on": 14.55,
+    "peak_extra_off_kb": 11,
+    "peak_extra_on_kb": 14
+   },
+   {
+    "kind": "폴더만",
+    "query": "인사",
+    "mode": "top1000",
+    "total_off": 5,
+    "total_on": 10005,
+    "path_in_top": 995,
+    "p50_off": 2.93,
+    "max_off": 3.13,
+    "p50_on": 9.39,
+    "max_on": 9.73,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 1067
+   },
+   {
+    "kind": "폴더만",
+    "query": "인사",
+    "mode": "snapshot",
+    "total_off": 5,
+    "total_on": 10005,
+    "path_in_top": 10000,
+    "p50_off": 3.01,
+    "max_off": 3.24,
+    "p50_on": 10.39,
+    "max_on": 10.85,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 4258
+   },
+   {
+    "kind": "폴더만",
+    "query": "민원 회신",
+    "mode": "top1000",
+    "total_off": 1600,
+    "total_on": 1600,
+    "path_in_top": 0,
+    "p50_off": 3.95,
+    "max_off": 4.0,
+    "p50_on": 4.07,
+    "max_on": 4.46,
+    "peak_extra_off_kb": 74,
+    "peak_extra_on_kb": 74
+   },
+   {
+    "kind": "폴더만",
+    "query": "민원 회신",
+    "mode": "snapshot",
+    "total_off": 1600,
+    "total_on": 11600,
+    "path_in_top": 10000,
+    "p50_off": 4.44,
+    "max_off": 5.14,
+    "p50_on": 43.62,
+    "max_on": 48.2,
+    "peak_extra_off_kb": 74,
+    "peak_extra_on_kb": 6789
+   },
+   {
+    "kind": "큰 폴더",
+    "query": "업무자료",
+    "mode": "top1000",
+    "total_off": 1,
+    "total_on": 10001,
+    "path_in_top": 999,
+    "p50_off": 2.82,
+    "max_off": 3.11,
+    "p50_on": 13.46,
+    "max_on": 15.08,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 1043
+   },
+   {
+    "kind": "큰 폴더",
+    "query": "업무자료",
+    "mode": "snapshot",
+    "total_off": 1,
+    "total_on": 10001,
+    "path_in_top": 10000,
+    "p50_off": 3.13,
+    "max_off": 3.31,
+    "p50_on": 16.31,
+    "max_on": 19.5,
+    "peak_extra_off_kb": 10,
+    "peak_extra_on_kb": 17162
+   }
+  ]
+ },
+ "first_paint": {
+  "clock": "SetWindowText 직전 → 첫 파일명 결과 GDI EndPaint(probe_input_to_names_paint_ms), UNIFIED3와 같음",
+  "corpus": "unified_support 합성 TXT 1,000개(seed 20261124), 회차마다 새 코퍼스·새 격리 KTM_TEST_ROOT·시험 전용 파이프",
+  "method": "전(기준 커밋 ktm.exe + unified_bench)·후(이 브랜치, 합성 파이프가 match_path 켬)를 번갈아 5회",
+  "other_system_load_controlled": false,
+  "queries": [
+   "예산집행",
+   "2026; 공사 계약",
+   "합성문서",
+   "일반 기록",
+   "없는낱말쿼리",
+   "*.txt"
+  ],
+  "runs": [
+   {
+    "round": 0,
+    "build": "before",
+    "first": [
+     23.8896,
+     17.5493,
+     24.5118,
+     13.2318,
+     11.7763,
+     19.3235
+    ],
+    "complete": [
+     63.612,
+     52.5948,
+     87.7723,
+     51.8697,
+     37.1959,
+     81.8523
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4325376,
+    "active_ws": 4997120
+   },
+   {
+    "round": 0,
+    "build": "after",
+    "first": [
+     19.2782,
+     15.0422,
+     24.041,
+     12.7221,
+     9.9016,
+     20.0713
+    ],
+    "complete": [
+     49.0414,
+     44.5508,
+     71.6671,
+     40.2672,
+     32.5698,
+     71.0354
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4173824,
+    "active_ws": 4792320
+   },
+   {
+    "round": 1,
+    "build": "before",
+    "first": [
+     21.4016,
+     18.8578,
+     24.7544,
+     11.1967,
+     10.3899,
+     18.8267
+    ],
+    "complete": [
+     59.4953,
+     51.7347,
+     74.6457,
+     42.9191,
+     35.7026,
+     83.1409
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4100096,
+    "active_ws": 4833280
+   },
+   {
+    "round": 1,
+    "build": "after",
+    "first": [
+     20.8251,
+     15.757,
+     22.5972,
+     10.8138,
+     10.5007,
+     23.8164
+    ],
+    "complete": [
+     50.7349,
+     43.4747,
+     69.444,
+     42.5956,
+     35.1562,
+     80.1404
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4268032,
+    "active_ws": 4927488
+   },
+   {
+    "round": 2,
+    "build": "before",
+    "first": [
+     21.7768,
+     15.1072,
+     22.6457,
+     12.0555,
+     11.463,
+     16.1019
+    ],
+    "complete": [
+     52.9001,
+     46.1676,
+     65.4777,
+     38.9182,
+     32.6992,
+     70.9671
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4083712,
+    "active_ws": 4730880
+   },
+   {
+    "round": 2,
+    "build": "after",
+    "first": [
+     20.3348,
+     18.8481,
+     27.141,
+     10.7932,
+     12.7664,
+     18.1418
+    ],
+    "complete": [
+     58.7529,
+     62.9016,
+     208.0543,
+     41.9188,
+     34.5199,
+     77.2849
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4059136,
+    "active_ws": 4665344
+   },
+   {
+    "round": 3,
+    "build": "before",
+    "first": [
+     18.6498,
+     14.831,
+     24.0035,
+     10.9905,
+     10.8431,
+     17.9667
+    ],
+    "complete": [
+     48.5435,
+     45.6648,
+     80.1025,
+     45.3866,
+     32.3119,
+     80.5084
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4177920,
+    "active_ws": 4907008
+   },
+   {
+    "round": 3,
+    "build": "after",
+    "first": [
+     22.4613,
+     20.0522,
+     28.5444,
+     13.6177,
+     13.9101,
+     24.2789
+    ],
+    "complete": [
+     62.4527,
+     58.3983,
+     88.2486,
+     49.5518,
+     44.5817,
+     94.5927
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4108288,
+    "active_ws": 4784128
+   },
+   {
+    "round": 4,
+    "build": "before",
+    "first": [
+     25.9444,
+     21.8801,
+     22.9697,
+     11.5099,
+     12.1875,
+     20.1183
+    ],
+    "complete": [
+     71.1638,
+     65.1891,
+     81.6749,
+     45.7637,
+     41.0113,
+     82.4499
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4128768,
+    "active_ws": 4874240
+   },
+   {
+    "round": 4,
+    "build": "after",
+    "first": [
+     22.2551,
+     14.9825,
+     24.4668,
+     10.4696,
+     10.774,
+     15.8079
+    ],
+    "complete": [
+     56.2614,
+     42.3651,
+     73.8126,
+     35.7497,
+     35.2786,
+     60.0446
+    ],
+    "rows": [
+     80,
+     4,
+     80,
+     80,
+     0,
+     80
+    ],
+    "idle_ws_end": 4136960,
+    "active_ws": 4816896
+   }
+  ],
+  "summary": {
+   "예산집행": {
+    "before": {
+     "first_ms": [
+      23.8896,
+      21.4016,
+      21.7768,
+      18.6498,
+      25.9444
+     ],
+     "median": 21.7768,
+     "complete_median": 59.4953,
+     "under_16": 0
+    },
+    "after": {
+     "first_ms": [
+      19.2782,
+      20.8251,
+      20.3348,
+      22.4613,
+      22.2551
+     ],
+     "median": 20.8251,
+     "complete_median": 56.2614,
+     "under_16": 0
+    }
+   },
+   "2026; 공사 계약": {
+    "before": {
+     "first_ms": [
+      17.5493,
+      18.8578,
+      15.1072,
+      14.831,
+      21.8801
+     ],
+     "median": 17.5493,
+     "complete_median": 51.7347,
+     "under_16": 2
+    },
+    "after": {
+     "first_ms": [
+      15.0422,
+      15.757,
+      18.8481,
+      20.0522,
+      14.9825
+     ],
+     "median": 15.757,
+     "complete_median": 44.5508,
+     "under_16": 3
+    }
+   },
+   "합성문서": {
+    "before": {
+     "first_ms": [
+      24.5118,
+      24.7544,
+      22.6457,
+      24.0035,
+      22.9697
+     ],
+     "median": 24.0035,
+     "complete_median": 80.1025,
+     "under_16": 0
+    },
+    "after": {
+     "first_ms": [
+      24.041,
+      22.5972,
+      27.141,
+      28.5444,
+      24.4668
+     ],
+     "median": 24.4668,
+     "complete_median": 73.8126,
+     "under_16": 0
+    }
+   },
+   "일반 기록": {
+    "before": {
+     "first_ms": [
+      13.2318,
+      11.1967,
+      12.0555,
+      10.9905,
+      11.5099
+     ],
+     "median": 11.5099,
+     "complete_median": 45.3866,
+     "under_16": 5
+    },
+    "after": {
+     "first_ms": [
+      12.7221,
+      10.8138,
+      10.7932,
+      13.6177,
+      10.4696
+     ],
+     "median": 10.8138,
+     "complete_median": 41.9188,
+     "under_16": 5
+    }
+   },
+   "없는낱말쿼리": {
+    "before": {
+     "first_ms": [
+      11.7763,
+      10.3899,
+      11.463,
+      10.8431,
+      12.1875
+     ],
+     "median": 11.463,
+     "complete_median": 35.7026,
+     "under_16": 5
+    },
+    "after": {
+     "first_ms": [
+      9.9016,
+      10.5007,
+      12.7664,
+      13.9101,
+      10.774
+     ],
+     "median": 10.774,
+     "complete_median": 35.1562,
+     "under_16": 5
+    }
+   },
+   "*.txt": {
+    "before": {
+     "first_ms": [
+      19.3235,
+      18.8267,
+      16.1019,
+      17.9667,
+      20.1183
+     ],
+     "median": 18.8267,
+     "complete_median": 81.8523,
+     "under_16": 0
+    },
+    "after": {
+     "first_ms": [
+      20.0713,
+      23.8164,
+      18.1418,
+      24.2789,
+      15.8079
+     ],
+     "median": 20.0713,
+     "complete_median": 77.2849,
+     "under_16": 1
+    }
+   },
+   "idle_ws_end_median_mb_before": 3.9375,
+   "idle_ws_end_median_mb_after": 3.9453125
+  }
+ }
+}

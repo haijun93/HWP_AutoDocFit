@@ -17,6 +17,31 @@ pub const HOTKEY_ID: i32 = 0x4d47;
 pub const SHOW: u32 = 1;
 pub const QUIT: u32 = 2;
 pub const AUTOSTART: u32 = 3;
+/// BENCHEV3: 검색 성능 비교 화면 열기(설정 `search_compare` 가 켜졌을 때만 메뉴에 있다).
+pub const COMPARE: u32 = 4;
+
+/// 트레이 메뉴 항목(구분선 위·아래 순서 그대로). 상태 줄과 구분선은 `menu` 가 붙인다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub id: u32,
+    pub label: &'static str,
+    pub checked: bool,
+    /// 이 항목 앞에 구분선을 긋는다.
+    pub separator_before: bool,
+}
+
+pub fn menu_items(autostart: bool, compare: bool) -> Vec<MenuItem> {
+    let item = |id, label, checked, separator_before| MenuItem { id, label, checked, separator_before };
+    let mut out = vec![
+        item(SHOW, "퀵몽땅검색 열기", false, false),
+        item(AUTOSTART, "로그인할 때 자동 실행", autostart, false),
+    ];
+    if compare {
+        out.push(item(COMPARE, crate::compare::MENU_LABEL, false, false));
+    }
+    out.push(item(QUIT, "종료", false, true));
+    out
+}
 
 /// 트레이 아이콘 툴팁: 퀵가상폴더와 같이 이름 옆에 단축키를 함께 표시한다.
 pub fn status_tooltip(hotkey: &str) -> String {
@@ -113,8 +138,8 @@ impl Drop for Tray {
     }
 }
 
-/// Returns SHOW, QUIT, AUTOSTART, or zero when dismissed.
-pub fn menu(hwnd: HWND, status: &str, autostart: bool) -> u32 {
+/// Returns SHOW, QUIT, AUTOSTART, COMPARE, or zero when dismissed.
+pub fn menu(hwnd: HWND, status: &str, autostart: bool, compare: bool) -> u32 {
     unsafe {
         let popup = CreatePopupMenu();
         if popup.is_null() {
@@ -122,20 +147,17 @@ pub fn menu(hwnd: HWND, status: &str, autostart: bool) -> u32 {
         }
         AppendMenuW(popup, MF_STRING | MF_GRAYED, 0, wide(status).as_ptr());
         AppendMenuW(popup, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(
-            popup,
-            MF_STRING,
-            SHOW as usize,
-            wide("퀵몽땅검색 열기").as_ptr(),
-        );
-        AppendMenuW(
-            popup,
-            MF_STRING | if autostart { MF_CHECKED } else { MF_UNCHECKED },
-            AUTOSTART as usize,
-            wide("로그인할 때 자동 실행").as_ptr(),
-        );
-        AppendMenuW(popup, MF_SEPARATOR, 0, std::ptr::null());
-        AppendMenuW(popup, MF_STRING, QUIT as usize, wide("종료").as_ptr());
+        for item in menu_items(autostart, compare) {
+            if item.separator_before {
+                AppendMenuW(popup, MF_SEPARATOR, 0, std::ptr::null());
+            }
+            let check = if item.id == AUTOSTART {
+                if item.checked { MF_CHECKED } else { MF_UNCHECKED }
+            } else {
+                0
+            };
+            AppendMenuW(popup, MF_STRING | check, item.id as usize, wide(item.label).as_ptr());
+        }
         let mut point = std::mem::zeroed();
         GetCursorPos(&mut point);
         SetForegroundWindow(hwnd);
@@ -162,6 +184,17 @@ mod tests {
         assert!(parse_hotkey("Ctrl+Alt+Space").is_ok());
         assert!(parse_hotkey("Ctrl+Alt+Shift+F24").is_ok());
         assert!(parse_hotkey("Space").is_err());
+    }
+    #[test]
+    fn compare_menu_item_only_when_enabled() {
+        let off = menu_items(false, false);
+        assert!(off.iter().all(|i| i.id != COMPARE));
+        let on = menu_items(false, true);
+        let item = on.iter().find(|i| i.id == COMPARE).expect("비교 항목");
+        assert_eq!(item.label, "검색 성능 비교");
+        assert_eq!(on.len(), off.len() + 1);
+        assert_eq!(on.last().unwrap().id, QUIT);
+        assert!(menu_items(true, false).iter().any(|i| i.id == AUTOSTART && i.checked));
     }
     #[test]
     fn status_line_shows_hotkey_or_error() {

@@ -72,6 +72,8 @@ pub struct Row {
     pub doc_id: u64,
     /// 파일명 색인의 폴더 항목이면 true(목록에 '폴더' 꼬리표를 보이고, 열기는 그 폴더를 연다).
     pub is_dir: bool,
+    /// FOLDERQ1: 낱말 일부가 조상 폴더 이름에만 있는 파일명 '경로 일치'(이름 일치 뒤에 온다).
+    pub path_match: bool,
     pub path: String,
     pub name: String,
     pub parent: String,
@@ -1004,6 +1006,7 @@ fn row(hit: &DocHit, path: Option<&str>) -> Row {
         match_kinds: Vec::new(),
         doc_id: hit.doc_id,
         is_dir: false,
+        path_match: false,
         path,
         name,
         parent,
@@ -1262,7 +1265,7 @@ pub fn pipe_names_limit_expanded(
     limit: usize,
     synonyms: Option<&kfind_core::expand::Synonyms>,
 ) -> Result<Vec<Row>> {
-    use kfind_core::expand::{FEW_RESULTS, append_new, names_plan};
+    use kfind_core::expand::{FEW_RESULTS, names_plan};
     let plan = names_plan(query, synonyms, true);
     let mut rows = match pipe_names_limit(name, &plan.text, sort, limit) {
         Err(e) if plan.text != query && e == kfind_core::name_syntax::OUTDATED_SERVICE => {
@@ -1270,10 +1273,11 @@ pub fn pipe_names_limit_expanded(
         }
         r => r?,
     };
-    if rows.len() < FEW_RESULTS {
+    // 경로 일치(FOLDERQ1)는 '결과가 적은가'를 셀 때 빼고, 갈래로 더 찾은 이름 일치는 경로 일치 앞에 넣는다.
+    if unified::name_matches(&rows) < FEW_RESULTS {
         if let Some(text) = &plan.variant_text {
             if let Ok(more) = pipe_names_limit(name, text, sort, limit) {
-                append_new(&mut rows, more, |r| unified::path_key(&r.path), limit);
+                unified::append_before_path_matches(&mut rows, more, limit);
             }
         }
     }
@@ -1397,8 +1401,15 @@ fn decode_names(bytes: &[u8]) -> Result<Vec<Row>> {
             };
             let is_dir = i["is_dir"].as_bool().unwrap_or(false);
             let mut info = Vec::new();
+            // FOLDERQ1: 낱말 일부가 폴더 이름에만 있는 경로 일치(새 서비스)와 폴더 안 파일 수.
+            if i["path_match"] == true {
+                info.push("경로 일치".to_owned());
+            }
             if is_dir {
                 info.push("폴더".to_owned());
+                if let Some(n) = i["files"].as_u64() {
+                    info.push(format!("파일 {n}개"));
+                }
             } else if let Some(s) = i["size"].as_u64() {
                 info.push(format_size(s));
             }
@@ -1408,6 +1419,7 @@ fn decode_names(bytes: &[u8]) -> Result<Vec<Row>> {
             let mtime_i64 = i["mtime"].as_i64().unwrap_or(0);
             Row {
                 is_dir,
+                path_match: i["path_match"] == true,
                 path,
                 name,
                 parent: dir,
@@ -2099,6 +2111,18 @@ mod tests {
                 .all(|r| r.snippet.is_empty() && r.location.starts_with("문단 3"))
         );
         assert!(!t.0.join("none.sqlite").exists());
+    }
+    /// FOLDERQ1: 경로 일치 표지와 폴더 안 파일 수를 위치 줄에 보인다(옛 서비스는 두 값이 없어 전과 같다).
+    #[test]
+    fn names_rows_show_path_match_and_file_count() {
+        let rows = decode_names(
+            r#"{"ok":true,"result":{"items":[{"name":"예산","dir":"C:\\x","is_dir":true,"files":12},{"name":"2026 보고서.hwp","dir":"C:\\x\\예산","is_dir":false,"size":1536,"path_match":true},{"name":"회의","dir":"C:\\x\\예산","is_dir":true,"path_match":true}]}}"#.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(rows[0].location, "폴더 · 파일 12개");
+        assert_eq!(rows[1].location, "경로 일치 · 1.5 KB");
+        assert_eq!(rows[2].location, "경로 일치 · 폴더");
+        assert!(rows[0].is_dir && rows[2].is_dir && !rows[1].is_dir);
     }
     #[test]
     fn names_rows_size_date_and_errors() {
