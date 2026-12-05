@@ -18,6 +18,7 @@ class IndexServiceControllerTests(unittest.TestCase):
             install=install or (lambda: (True, "설치했습니다.")),
             uninstall=uninstall or (lambda: (True, "제거했습니다.")),
             pipe_alive=lambda: states["value"] == "RUNNING",
+            read_status=lambda: {"version": "0.1.0", "format": 4, "fold_rule": 1, "sentence_rule": 1, "meta_rule": 2},
         )
         return controller, states
 

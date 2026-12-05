@@ -29,6 +29,9 @@ use windows_sys::Win32::{
 pub const MAX_REQUEST: usize = 65536;
 /// 문서 메타 규칙 판. 이전 저장 문서는 다시 보내야 한다.
 pub const META_RULE_VERSION: u32 = 2;
+/// SEARCH2A: `status`로 알리는 검색 기능 이름(앱 설정의 진단 줄이 설치된 서비스가 무엇을 하는지 보인다).
+/// 이름만 더한다(빼거나 바꾸지 않는다). 앱 쪽 목록은 `docfit_app/index_service.py`의 `FEATURE_LABELS`.
+pub const FEATURES: &[&str] = &["names_snapshot", "names_suggest", "names_path_match", "body_initials", "names_alt_scan"];
 #[derive(Deserialize, Debug)]
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -899,7 +902,7 @@ impl Handler {
             "state":"ready","version":env!("CARGO_PKG_VERSION"),"sid":sid,"index_available":available,
             "mode":self.mode,"generation":generation,"docs":docs,"sentences":sentences,
             "format":kfind_core::FORMAT_VERSION,"fold_rule":kfind_core::FOLD_RULE_VERSION,"sentence_rule":kfind_core::SENTENCE_RULE_VERSION,
-            "meta_rule":META_RULE_VERSION,
+            "meta_rule":META_RULE_VERSION,"features":FEATURES,
             "level_rule_counts":counts,"uploads":uploads,"last_error":last_error
         }))
     }
@@ -1292,6 +1295,18 @@ mod tests {
             .iter()
             .map(|h| h["doc_key"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// SEARCH2A: 상태 응답에 기능 목록(앱 진단 줄용).
+    #[test]
+    fn status_lists_search_features() {
+        let d = tempfile::tempdir().unwrap();
+        let h = Handler::new(d.path().to_owned());
+        let s = h.handle(SID, req(json!({"command":"status"}))).unwrap();
+        let features: Vec<&str> = s["features"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+        for f in ["names_snapshot", "names_suggest", "names_path_match", "body_initials", "names_alt_scan"] {
+            assert!(features.contains(&f), "{f}");
+        }
     }
 
     /// SEARCH2A: 본문·위계 초성 검색은 기본 켬, `filters.no_initials`로 끈다. 찾은 구간은 `words[].alts`로 알린다.

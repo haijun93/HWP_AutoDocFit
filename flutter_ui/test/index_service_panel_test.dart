@@ -40,6 +40,32 @@ void main() {
     expect(find.byKey(const ValueKey('index-service-install')), findsNothing);
   });
 
+  testWidgets('진단 줄: 서비스 판과 없는 검색 기능을 보인다(SEARCH2A)', (tester) async {
+    var line = '진단: 서비스 0.1.0 · 검색 기능 3/5 · 없는 기능: 본문·위계 초성 찾기, 약어 빠른 찾기';
+    var missing = <String>['body_initials', 'names_alt_scan'];
+    await tester.pumpWidget(host((method, args) async => {
+          'ok': true, 'supported': true, 'installed': true, 'running': true, 'busy': null, 'message': '',
+          'last_ok': null, 'diagnostics': {'line': line, 'missing': missing},
+        }));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const ValueKey('index-service-diagnostics'));
+    expect(tile, findsOneWidget);
+    expect(find.descendant(of: tile, matching: find.text(line)), findsOneWidget);
+    expect(find.descendant(of: tile, matching: find.byIcon(Icons.info_outline)), findsOneWidget);
+    line = '진단: 서비스 0.1.0 · 검색 기능 5/5 · 모두 있음';
+    missing = [];
+    await tester.tap(find.text('상태 새로고침'));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: tile, matching: find.byIcon(Icons.check_circle_outline)), findsOneWidget);
+  });
+
+  testWidgets('진단 줄이 없는 예전 응답은 줄을 보이지 않는다', (tester) async {
+    await tester.pumpWidget(host((method, args) async =>
+        {'ok': true, 'supported': true, 'installed': false, 'running': false, 'busy': null, 'message': '', 'last_ok': null}));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('index-service-diagnostics')), findsNothing);
+  });
+
   testWidgets('승인을 거절하면 오류 메시지를 보이고 꺼짐 유지', (tester) async {
     await tester.pumpWidget(host((method, args) async {
       if (args.first == 'install') {

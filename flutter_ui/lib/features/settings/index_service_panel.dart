@@ -133,6 +133,17 @@ class _IndexServicePanelState extends State<IndexServicePanel> {
           title: const Text('상태'),
           subtitle: Text(_summary),
         ),
+        // SEARCH2A: 설치된 서비스의 판과 검색 기능(설치본 실기 확인용, 읽기만).
+        if (status['diagnostics'] is Map && '${(status['diagnostics'] as Map)['line'] ?? ''}'.isNotEmpty)
+          ListTile(
+            key: const ValueKey('index-service-diagnostics'),
+            dense: true,
+            leading: Icon((status['diagnostics'] as Map)['missing'] is List &&
+                    ((status['diagnostics'] as Map)['missing'] as List).isEmpty
+                ? Icons.check_circle_outline
+                : Icons.info_outline),
+            title: Text('${(status['diagnostics'] as Map)['line']}'),
+          ),
         if (message.isNotEmpty)
           ListTile(
             title: Text(
