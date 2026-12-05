@@ -9,6 +9,11 @@ pack = root / 'resources' / 'HWP_AutoDocFit_kordoc_runtime.zip'
 if not pack.is_file() or not pack.with_name(pack.name + '.sha256').is_file():
     raise RuntimeError('Build the embedded offline runtime before PyInstaller packaging')
 binaries, hiddenimports = [], []
+# BENCHEV3 검색 성능 비교(설정에서 켰을 때만 앱이 읽는다): BENCHEV2 측정 도구·질의 사례·합성 자료 생성기.
+for rel, dest in (('bench/search_vs_everything.py', 'bench'), ('bench/everything_ipc.py', 'bench'),
+                  ('bench/benchev2/queries.json', 'bench/benchev2'), ('bench/searchq1/queries.tsv', 'bench/searchq1'),
+                  ('scripts/searchq1_corpus.py', 'scripts')):
+    datas.append((str(root / rel), dest))
 pdf_edit_exe = root / 'resources' / 'pdf-edit.exe'
 pdf_edit_sha256 = root / 'resources' / 'pdf-edit.exe.sha256'
 if not pdf_edit_exe.is_file() or not pdf_edit_sha256.is_file():

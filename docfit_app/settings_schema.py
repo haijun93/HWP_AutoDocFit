@@ -19,6 +19,9 @@ DEFAULTS = {
     'rename_ui': 'flutter',
     # 퀵몽땅검색 단축키 앱(ktm.exe, Ctrl+Alt+Space): 기본 켬(MG3 사용자 지시). 끄면 상주 프로그램을 끄고 자동 실행을 푼다.
     'mongttang_search': True,
+    # BENCHEV3: 검색 성능 비교(몽땅검색 대 Everything). 기본 끔 — 끔이면 탐색·프로세스·메뉴가 하나도 없다.
+    # 퀵몽땅검색(ktm settings.json)의 search_compare 와 같은 뜻의 항목이다(파일이 달라 따로 저장).
+    'search_compare_everything': False,
     'file_rename_sendto': False,
     'rust_rename_preview': True,
     'rust_timemachine_scan': True,

@@ -51,6 +51,15 @@ KFIND_CANDIDATES = [Path(os.environ.get("CARGO_TARGET_DIR", "")) / "release" / "
                     ROOT / "crates" / "kfind" / "target" / "release" / "kfind.exe"]
 SCHEMA = "benchev2/1"
 REAL_CONFIRM = "실제 폴더를 색인합니다"
+# BENCHEV3(앱 '검색 성능 비교'): 엔진 프로세스 생성 플래그(낮은 우선순위·창 숨김)와 생성 직후 알림(작업 개체에 넣어
+# 앱이 끝나면 함께 끝나게). 명령줄 실행에서는 기본값 그대로다.
+CHILD_CREATIONFLAGS = 0
+ON_CHILD_START = None
+
+
+def _child_started(proc) -> None:
+    if ON_CHILD_START is not None:
+        ON_CHILD_START(proc)
 
 
 # ───────────────────────── 통계 ─────────────────────────
@@ -375,8 +384,10 @@ class KfindEngine(Engine):
         t0 = time.perf_counter()
         self.proc = subprocess.Popen([str(self.exe), "--user", "--index-root", str(idx), "--pipe-name", self.pipe,
                                       "--no-auto-names"], env=child_env(self.work),
-                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     creationflags=CHILD_CREATIONFLAGS)
         self.pid = self.proc.pid
+        _child_started(self.proc)
         self.root_norm = norm_path(str(roots[0]))
         r = self._req({"command": "names_build", "roots": [str(p) for p in roots]})
         if r.get("ok") is False:
@@ -453,8 +464,10 @@ class EverythingEngine(Engine):
         self.root_norm = norm_path(str(roots[0]))
         t0 = time.perf_counter()
         self.proc = subprocess.Popen([str(exe), "-instance", self.instance, "-config", str(ini),
-                                      "-db", str(d / "bench.db"), "-startup"], env=child_env(self.work), cwd=str(d))
+                                      "-db", str(d / "bench.db"), "-startup"], env=child_env(self.work), cwd=str(d),
+                                     creationflags=CHILD_CREATIONFLAGS)
         self.pid = self.proc.pid
+        _child_started(self.proc)
         self.client = ipc.IpcClient(self.instance, self.pid)
         while not self.client.find():
             if self.proc.poll() is not None:

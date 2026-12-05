@@ -35,6 +35,7 @@ import 'features/settings/update_panel.dart';
 import 'features/stages/stage_board.dart';
 import 'features/workspace/workspace_adapters.dart';
 import 'features/workspace/tab_navigation_shell.dart';
+import 'features/search_compare/search_compare_screen.dart';
 import 'features/workspace/sidebar_menu_settings.dart';
 import 'features/workspace/dock_mode_controller.dart';
 import 'features/workspace/tab_open_events.dart';
@@ -211,8 +212,14 @@ class DocFitApp extends StatelessWidget {
     builder: (context, _) {
       // 고대비가 켜져 있으면 Flutter가 highContrast(Dark)Theme을 고른다(시스템 색 우선).
       final highContrast = highContrastAppTheme();
-      final solo = soloTab ?? soloTabFrom(Uri.base);
-      final Widget home = useIntegratedShell ? _IntegratedHome(api: api, soloTab: solo) : Workspace(api: api);
+      // BENCHEV3: 퀵몽땅검색 메뉴가 여는 '검색 성능 비교' 전용 창(#screen=17, 탭이 아님).
+      final compareOnly = soloTab == null && isSearchCompareScreen(Uri.base);
+      final solo = compareOnly ? kSearchCompareScreen : (soloTab ?? soloTabFrom(Uri.base));
+      final Widget home = compareOnly
+          ? SearchCompareScreen(api: api)
+          : useIntegratedShell
+          ? _IntegratedHome(api: api, soloTab: solo)
+          : Workspace(api: api);
       return MaterialApp(
         // 전용 창의 주소 조각(#screen=N)은 화면 경로가 아니므로 첫 경로로 해석하지 않는다.
         // home 과 onGenerateInitialRoutes 는 함께 줄 수 없다(디버그 단언).

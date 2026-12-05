@@ -20,6 +20,9 @@ SCREENS = {
     6: '파일명 일괄변경', 8: '문서뷰', 9: '사진뷰', 10: '파일변환', 11: 'PDF 편집', 12: '가상 폴더',
     13: '업무자료함', 14: '아웃라이너', 15: '검색 벤치마크',
 }
+# 탭이 아닌 전용 화면(사이드바 메뉴에는 없다). 17 = 검색 성능 비교(BENCHEV3): 퀵몽땅검색 트레이·설정 메뉴가
+# `--screen 17` 로 연다. 화면은 설정 search_compare_everything 이 꺼져 있으면 '설정에서 켜 주세요'만 보이고 아무것도 실행하지 않는다.
+EXTRA_SCREENS = {17: '검색 성능 비교'}
 
 _current = None
 _baseline = None
@@ -35,7 +38,7 @@ def parse(arguments):
     values = list(arguments or [])
     if not values or values[0] != OPTION:
         return None
-    if len(values) != 2 or not (values[1].isascii() and values[1].isdigit()) or int(values[1]) not in SCREENS:
+    if len(values) != 2 or not (values[1].isascii() and values[1].isdigit()) or int(values[1]) not in {**SCREENS, **EXTRA_SCREENS}:
         raise ValueError(f'{OPTION} 번호를 확인해 주세요.')
     return int(values[1])
 
@@ -48,7 +51,7 @@ def activate(screen):
 
 def window_title(screen):
     """창 제목. 사이드바가 이 제목으로 창을 찾는다. 앱 본 창 검색어(앱 이름·"한글편집")는 넣지 않는다."""
-    return f'{SCREENS[screen]} — DocFit'
+    return f'{SCREENS.get(screen) or EXTRA_SCREENS[screen]} — DocFit'
 
 
 def job_state_name():

@@ -2902,7 +2902,15 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         "약어 함께 찾기(기재부 → 기획재정부)",
                         "내 약어 추가",
                     ],
-                    _ => &["설정과 인덱스 상태", "오류 로그 폴더 열기", "파일명 색인 지금 다시 만들기(시작·초기화)"],
+                    _ => {
+                        if s.search_compare {
+                            &["설정과 인덱스 상태", "오류 로그 폴더 열기", "파일명 색인 지금 다시 만들기(시작·초기화)",
+                              ktm::compare::SETTING_LABEL, "검색 성능 비교 열기"]
+                        } else {
+                            &["설정과 인덱스 상태", "오류 로그 폴더 열기", "파일명 색인 지금 다시 만들기(시작·초기화)",
+                              ktm::compare::SETTING_LABEL]
+                        }
+                    }
                 };
                 let vals: Vec<String> = match active {
                     0 => vec![
@@ -3004,6 +3012,12 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         ),
                         "클릭하여 로그 폴더 열기".into(),
                         "클릭하면 서비스가 드라이브 전체 이름을 새로 훑어요".into(),
+                        if s.search_compare {
+                            "켬".to_string()
+                        } else {
+                            "끔 · 켜면 몽땅검색과 Everything 속도를 비교해 볼 수 있어요".to_string()
+                        },
+                        "앱의 비교 화면을 엽니다(비교하는 동안 CPU 를 잠깐 씁니다)".into(),
                     ],
                 };
                 let line = scale(h, 38);
@@ -3504,6 +3518,30 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                 };
                                 let active = with(|u| ktm::abbrev::synonyms(u.settings.abbreviations, &u.user_abbreviations));
                                 ktm::abbrev::set_active(active);
+                                if let Some(m) = message {
+                                    edit(|u| u.status_text = m);
+                                }
+                                InvalidateRect(h, null(), 0);
+                                return 0;
+                            }
+                            if current_tab == 3 && (idx == 3 || idx == 4) {
+                                // BENCHEV3: 검색 성능 비교 켬/끔(기본 끔), 켜져 있으면 [열기]로 앱 비교 화면.
+                                let message = if idx == 3 {
+                                    edit(|u| u.settings.search_compare = !u.settings.search_compare);
+                                    let (s, sp) = with(|u| (u.settings.clone(), u.settings_path.clone()));
+                                    match s.save(&sp) {
+                                        Ok(()) if s.search_compare => Some(format!("{} 켬 · {}", ktm::compare::SETTING_LABEL, ktm::compare::SETTING_HINT)),
+                                        Ok(()) => Some(format!("{} 끔", ktm::compare::SETTING_LABEL)),
+                                        Err(e) => Some(e),
+                                    }
+                                } else if with(|u| u.settings.search_compare) {
+                                    match ktm::compare::open_compare(true) {
+                                        Ok(()) => Some("앱의 검색 성능 비교 화면을 여는 중이에요".into()),
+                                        Err(e) => Some(e),
+                                    }
+                                } else {
+                                    None
+                                };
                                 if let Some(m) = message {
                                     edit(|u| u.status_text = m);
                                 }
@@ -4294,8 +4332,15 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                     // 숨어 있는 동안 바뀐 테마를 트레이 메뉴에도 반영한다.
                     apply_current_theme(h);
                     let line = with(|u| tray::status_line(&u.hotkey, &u.hotkey_error));
-                    match tray::menu(h, &line, autostart) {
+                    let compare = with(|u| u.settings.search_compare);
+                    match tray::menu(h, &line, autostart, compare) {
                         tray::SHOW => event(h, Event::Show),
+                        tray::COMPARE => {
+                            // BENCHEV3: 켜져 있을 때만 메뉴에 있다. 앱의 비교 화면을 연다(측정은 앱이 한다).
+                            if let Err(e) = ktm::compare::open_compare(compare) {
+                                event(h, Event::OpenFailed(e));
+                            }
+                        }
                         tray::QUIT => {
                             DestroyWindow(h);
                         }
