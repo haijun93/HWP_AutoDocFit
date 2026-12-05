@@ -858,6 +858,11 @@ final Map<String, SettingGuide> settingGuides = {
     '퀵몽땅검색 단축키',
     'Ctrl+Alt+Space를 누르면 어디서든 퀵몽땅검색 창이 떠요. 로그인할 때 자동으로 켜지고, 끄면 상주 프로그램과 자동 실행을 함께 꺼요.',
   ),
+  'search_compare_everything': SettingGuide(
+    'general',
+    '검색 성능 비교(Everything)',
+    '내 PC에서 몽땅검색과 Everything 의 검색 속도를 비교해 봅니다. 비교하는 동안 CPU 를 잠깐 씁니다. 켜면 이 설정 화면에 [검색 성능 비교 열기] 단추가 나타나요(앱 설정 창). 끄면 비교 기능은 아무것도 실행하지 않아요.',
+  ),
   'hwp_font_folder': SettingGuide(
     'program',
     '한글 글꼴 폴더',

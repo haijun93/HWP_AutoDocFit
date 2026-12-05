@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import '../workspace/tab_navigation_shell.dart' show kFileRenameMenuEnabled;
+import '../search_compare/search_compare_screen.dart';
 
 import '../../core/api/abbreviation_api.dart';
 import '../../core/instant_search.dart';
@@ -810,6 +811,22 @@ class _SettingsDialogState extends State<SettingsDialog> {
               },
             ),
           ...[for (final field in visible) _card(field, locked)],
+          // BENCHEV3: 저장된 설정이 켜져 있을 때만 단추가 보인다(끔이면 비교 화면·서비스를 부르지 않는다).
+          if (current?['search_compare_everything'] == true)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  key: const ValueKey('open-search-compare'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(builder: (_) => SearchCompareScreen(api: widget.api)),
+                  ),
+                  icon: const Icon(Icons.speed),
+                  label: const Text('검색 성능 비교 열기'),
+                ),
+              ),
+            ),
         ],
       );
     }

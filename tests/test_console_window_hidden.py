@@ -16,6 +16,8 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 CONSOLE_CALLERS = (
     "docfit_app/outliner_service.py", "docfit_app/pdf_edit_service.py", "docfit_app/hierarchy_bridge.py",
     "docfit_app/qms_bench_service.py", "docfit_core/hwpx_fmt_backend.py", "docfit_core/file_conversion.py",
+    # BENCHEV3: 앱 '검색 성능 비교'가 이 도구로 kfind(콘솔)를 띄운다(앱에서는 CREATE_NO_WINDOW·낮은 우선순위).
+    "bench/search_vs_everything.py",
 )
 LAUNCHERS = {"subprocess.run", "subprocess.Popen", "self.runner", "self.popen"}
 

@@ -92,6 +92,9 @@ pub struct Settings {
     pub related_queries: bool,
     /// SEARCHQ3: 약어를 입력하면 본딧말도 함께 찾는다(기본 켬). 사용자 약어는 `abbreviations.tsv`.
     pub abbreviations: bool,
+    /// BENCHEV3: 검색 성능 비교(몽땅검색 대 Everything) 메뉴. 기본 끔 — 끔이면 메뉴가 없고 아무것도 실행하지 않는다.
+    /// 앱 설정의 `search_compare_everything` 과 같은 뜻(파일이 달라 따로 저장).
+    pub search_compare: bool,
 }
 
 impl Default for Settings {
@@ -124,6 +127,7 @@ impl Default for Settings {
             allow_system_folders: false,
             related_queries: false,
             abbreviations: true,
+            search_compare: false,
         }
     }
 }
@@ -366,6 +370,16 @@ mod tests {
         s.autostart = true;
         let t: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(t, s);
+    }
+    #[test]
+    fn search_compare_is_off_by_default_and_for_old_files() {
+        assert!(!Settings::default().search_compare);
+        let old: Settings = serde_json::from_str(r#"{"hotkey":"Ctrl+Alt+Space","abbreviations":true}"#).unwrap();
+        assert!(!old.search_compare);
+        let on = Settings { search_compare: true, ..Settings::default() };
+        let text = serde_json::to_string(&on).unwrap();
+        assert!(text.contains("\"search_compare\":true"));
+        assert_eq!(serde_json::from_str::<Settings>(&text).unwrap(), on);
     }
     #[test]
     fn settings_defaults_bound_click_policy() {

@@ -28,6 +28,11 @@ int? soloTabFrom(Uri uri) {
   return tab == null || tab >= kTabCount || tab == 7 ? null : tab;
 }
 
+/// BENCHEV3: 탭이 아닌 전용 화면 번호(`docfit_app/screen_mode.py` EXTRA_SCREENS). 17 = 검색 성능 비교.
+const kSearchCompareScreen = 17;
+
+bool isSearchCompareScreen(Uri uri) => RegExp(r'^/?screen=17$').hasMatch(uri.fragment);
+
 /// 왼쪽 메뉴 폭. 저장값이 없으면 창 폭이 기준 이상일 때 펼친다.
 const kSidebarCollapsedWidth = 56.0;
 const kSidebarExpandedWidth = 200.0;

@@ -2395,6 +2395,9 @@ class DesktopWebBridge:
         """몽땅검색 화면 명령을 처리한다."""
         try:
             from docfit_app.timemachine_service import TimemachineService
+            compare = getattr(self, "_search_compare_service", None)
+            if compare is not None and isinstance(action, str) and action.endswith("_search"):
+                compare.note_user_search()  # 검색 성능 비교가 돌고 있으면 잠시 양보한다
             return self._timemachine_service().command(action, payload)
         except Exception:
             logging.getLogger(__name__).exception("몽땅검색 처리 실패")
@@ -2585,6 +2588,25 @@ class DesktopWebBridge:
         value = validate_menu_display_mode(mode)
         self._settings_store().update(lambda current: current.update({"menu_display_mode": value}))
         return {"menu_display_mode": value}
+
+    def search_compare(self, payload=None):
+        """검색 성능 비교(BENCHEV3, 설정 search_compare_everything). 꺼져 있으면 서비스를 만들지 않고 바로 답한다."""
+        from docfit_app.api_contract import response
+        payload = payload if isinstance(payload, dict) else {}
+        service = getattr(self, "_search_compare_service", None)
+        if service is None:
+            store = self._settings_store()
+            enabled = lambda: bool(store.read().get("search_compare_everything", False))  # noqa: E731
+            if not enabled():
+                def off():
+                    from docfit_app.api_contract import ServiceError
+                    if payload.get("action") in ("state", "cancel", "shutdown"):
+                        return {"enabled": False} if payload.get("action") == "state" else {"cancelled": False}
+                    raise ServiceError("FEATURE_OFF", "설정에서 '검색 성능 비교(Everything)'를 켜야 쓸 수 있어요.")
+                return response(off)
+            from docfit_app.search_compare_service import SearchCompareService
+            service = self._search_compare_service = SearchCompareService(enabled)
+        return response(lambda: service.execute(payload.get("action"), payload))
 
     def qms_bench(self, *args):
         """검색 벤치마크(개발자 모드): Everything 대 몽땅검색 속도·리소스 측정."""
@@ -4144,7 +4166,7 @@ class _BrowserApi:
             "set_exclude_tables", "set_card_option",
             "set_sidebar_collapsed", "set_hidden_tabs", "set_theme_mode", "set_drop_target", "add_format_file", "write_format_example", "rename_profile", "delete_profile",
             "edit_profile", "show_format_example", "open_format_samples", "format_gallery",
-            "doc_grid", "pdf_edit", "outliner", "settings_window", "docview_window", "photoview_window", "conversion_window", "rename_window", "handoff", "dock_start", "dock_ready", "dock_stop", "set_menu_display_mode", "excel_table", "qms_bench",
+            "doc_grid", "pdf_edit", "outliner", "settings_window", "docview_window", "photoview_window", "conversion_window", "rename_window", "handoff", "dock_start", "dock_ready", "dock_stop", "set_menu_display_mode", "excel_table", "qms_bench", "search_compare",
             "set_conversion_target", "set_pdf_compress_target_mb", "set_pdf_compress_method", "start_single_file_conversion", "check_update", "start_update", "open_update_page",
         ):
             setattr(self, name, getattr(bridge, name))
