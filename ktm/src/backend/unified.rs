@@ -759,6 +759,28 @@ impl Session {
     }
 }
 
+/// SEARCH2A '나뉜 일치'(`super::split`)를 위계·본문 전수 결과에 넣는다: '이름+위계'는 위계 단 뒤에, '이름+본문'은
+/// 본문 단 앞에. 위계·본문 결과에 이미 있는 문서는 넣지 않는다(같은 문서는 한 번).
+pub fn add_split(kind: ResultKind, answer: &mut Answer, split: &super::split::SplitRows) {
+    let have: HashSet<u64> = answer.rows.iter().map(|r| r.doc_id).filter(|id| *id != 0).collect();
+    let fresh = |rows: &[Row]| -> Vec<Row> { rows.iter().filter(|r| !have.contains(&r.doc_id)).cloned().collect() };
+    match kind {
+        ResultKind::Hierarchy => {
+            let more = fresh(&split.hierarchy);
+            answer.rows.extend(more);
+        }
+        ResultKind::Body => {
+            let mut rows = fresh(&split.body);
+            rows.append(&mut answer.rows);
+            answer.rows = rows;
+        }
+        ResultKind::Names => {}
+    }
+    for (i, r) in answer.rows.iter_mut().enumerate() {
+        r.rank = i;
+    }
+}
+
 /// 첫 파일명은 20개만 요청해 먼저 발행한다. 이후 top=0은 명시적 전수 계약이다.
 /// 상위 원천 실패 때 하위 단을 확정하지 않고 오류와 이미 검증된 단만 남긴다.
 pub fn collect(

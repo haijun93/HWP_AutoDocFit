@@ -90,9 +90,11 @@ fn sets_bytes(s: &SegSets) -> usize {
 pub(crate) fn query_key(words: &[QueryWord]) -> String {
     let mut parts: Vec<String> = words
         .iter()
-        .map(|w| match &w.pieces {
-            Some(p) => format!("{}={}", w.text, p.join("+")),
-            None => w.text.clone(),
+        .map(|w| match (&w.pieces, &w.alts) {
+            // 초성 무늬는 글자 그대로의 같은 낱말과 다른 판정이다.
+            (_, Some(a)) => format!("{}~{}", w.text, a.join("|")),
+            (Some(p), None) => format!("{}={}", w.text, p.join("+")),
+            (None, None) => w.text.clone(),
         })
         .collect();
     parts.sort_unstable();
@@ -103,6 +105,10 @@ pub(crate) fn query_key(words: &[QueryWord]) -> String {
 /// 낱말 n이 일치하는 문장이 모두 낱말 o에도 일치하는지(낱말만 보고 확실한 경우만 true).
 /// 일치 = 붙어 있는 그대로(글 안의 부분 문자열) 또는, 조각이 있으면 조각이 모두 같은 문장에 있음.
 fn word_implies(n: &QueryWord, o: &QueryWord) -> bool {
+    // 초성 무늬(구간 '또는')는 같은 판정끼리만 함의를 따진다.
+    if n.alts.is_some() || o.alts.is_some() {
+        return n == o;
+    }
     // "글에 x가 들어 있으면 o에 일치": x가 o를 품거나, o의 조각을 모두 품으면.
     let covers = |x: &str| x.contains(o.text.as_str()) || o.pieces.as_ref().is_some_and(|op| op.iter().all(|q| x.contains(q.as_str())));
     if !covers(&n.text) {
@@ -233,7 +239,7 @@ mod tests {
     use super::*;
 
     fn w(text: &str, pieces: Option<&[&str]>) -> QueryWord {
-        QueryWord { text: text.into(), pieces: pieces.map(|p| p.iter().map(|s| s.to_string()).collect()) }
+        QueryWord { text: text.into(), pieces: pieces.map(|p| p.iter().map(|s| s.to_string()).collect()), alts: None }
     }
 
     #[test]

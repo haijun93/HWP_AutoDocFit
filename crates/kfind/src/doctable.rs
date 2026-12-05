@@ -151,6 +151,9 @@ pub struct Filters {
     pub exclude: Vec<String>,
     /// 구문(나누지 않고 붙어 있는 그대로 찾는 낱말).
     pub phrases: Vec<String>,
+    /// SEARCH2A: true면 본문·위계 초성 검색(`ㅂㄱㅅ` → 보고서)을 끈다. 기본(없음)은 켬. 옛 서비스는 이 열쇠를 몰라
+    /// 요청을 거절하므로, 앱은 사용자가 끈 경우에만 보낸다.
+    pub no_initials: bool,
 }
 
 impl Filters {

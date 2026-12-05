@@ -92,6 +92,9 @@ pub struct Settings {
     pub related_queries: bool,
     /// SEARCHQ3: 약어를 입력하면 본딧말도 함께 찾는다(기본 켬). 사용자 약어는 `abbreviations.tsv`.
     pub abbreviations: bool,
+    /// SEARCH2A: 본문·위계에서도 초성으로 찾는다(`ㅂㄱㅅ` → 보고서, 기본 켬). 색인 크기는 늘지 않고, 초성이 든 질의만
+    /// 색인 조각 사전을 한 번 더 본다(합성 3만 문서 측정 4~57ms, `docs/SEARCH2A_RESULT_2026-12-05.md`).
+    pub body_initials: bool,
     /// BENCHEV3: 검색 성능 비교(몽땅검색 대 Everything) 메뉴. 기본 끔 — 끔이면 메뉴가 없고 아무것도 실행하지 않는다.
     /// 앱 설정의 `search_compare_everything` 과 같은 뜻(파일이 달라 따로 저장).
     pub search_compare: bool,
@@ -127,6 +130,7 @@ impl Default for Settings {
             allow_system_folders: false,
             related_queries: false,
             abbreviations: true,
+            body_initials: true,
             search_compare: false,
         }
     }

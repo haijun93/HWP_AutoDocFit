@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:docfit_ui/features/timemachine/timemachine_screen.dart';
 import 'package:docfit_ui/core/hierarchy_ffi.dart';
@@ -66,6 +68,62 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+  }
+
+  // SEARCH2A: 이름 찾기·본문·위계 결과 줄은 같은 오른쪽 클릭 메뉴(퀵몽땅검색 창과 같은 이름·순서)를 쓴다.
+  for (final mode in ['파일명', '본문검색', '위계검색']) {
+    testWidgets('$mode 결과 줄 오른쪽 클릭: 열기·폴더 열기·경로 복사·이름 복사', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(1400, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final copied = <String>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied.add('${(call.arguments as Map)['text']}');
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+      const path = r'C:\TM\보고서.hwpx';
+      final result = <String, Object?>{
+        'id': 42, 'name': '보고서.hwpx', 'file_name': '보고서.hwpx',
+        'path': path, 'folder': r'C:\TM', 'kind': 'hwpx', 'snippet': '검색 본문',
+        'size': 10, 'mtime': 1000.0, 'ctime': 1000.0, 'work_time': 1000.0,
+      };
+      final api = _FakeApi(enabled: true, contentSearchResults: [result], fileSearchResults: [result]);
+      api.relatedResponse = {'ok': true, 'items': [result]};
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: TimemachineScreen(api: api.call))));
+      await tester.pumpAndSettle();
+      if (mode != '파일명') {
+        await tester.tap(find.text(mode));
+      } else {
+        await tester.tap(find.byTooltip('열 보기'));
+      }
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const ValueKey('tm-file-search')), '보고서');
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      final row = find.byKey(ValueKey(mode == '파일명' ? 'tm-file-row-42' : 'tm-content-row-42'));
+      Future<void> menu(String item) async {
+        await tester.tap(row, buttons: kSecondaryButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('tm-result-menu-$item')));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(row, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      final labels = ['open', 'reveal', 'copyPath', 'copyName']
+          .map((k) => tester.widget<Text>(find.descendant(of: find.byKey(ValueKey('tm-result-menu-$k')), matching: find.byType(Text))).data)
+          .toList();
+      expect(labels, ['열기', '폴더 열기', '경로 복사', '이름 복사']);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      await menu('copyPath');
+      await menu('copyName');
+      expect(copied, [path, '보고서.hwpx']);
+      await menu('reveal');
+      expect(api.calls.where((c) => c.$1 == 'reveal').single.$2, {'id': 42});
+      await menu('open');
+      expect(api.calls.where((c) => c.$1 == 'open').single.$2, {'id': 42});
+      expect(tester.takeException(), isNull);
+    });
   }
 
   for (final phase in ['indexing', 'reindexing']) {

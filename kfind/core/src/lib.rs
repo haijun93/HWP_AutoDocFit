@@ -13,6 +13,7 @@ pub mod expand;
 mod fold;
 mod fold_table;
 mod index;
+pub mod initials;
 mod manifest;
 mod qcache;
 mod query;
@@ -25,7 +26,7 @@ mod writer;
 
 pub use docmap::{DateCount, DateInterval, DocumentMeta, FolderCount, SearchScope, SentenceRole, normalize_date, unix_to_ymd};
 pub use fold::{FOLD_RULE_VERSION, UNICODE_VERSION, fold, fold_into, nfc, tokens};
-pub use index::{DocHit, FolderOverview, Index, Order, Ranking, SearchCounts, SearchOptions, SearchResult, SentenceMatch, SentenceRef};
+pub use index::{DocHit, FolderOverview, Index, Order, Ranking, SearchCounts, SearchOptions, SearchResult, SentenceMatch, SentenceRef, WordDoc, WordDocs};
 pub use qcache::{QueryCacheOptions, QueryCacheStats};
 pub use query::{
     MIN_WORD_CHARS, ParsedQuery, QuerySyntax, QueryWord, SplitMode, parse_date_term, parse_ext_term,

@@ -193,6 +193,8 @@ struct Ui {
 
 /// SEARCHDEC1: 다음 통합 검색 작업이 '파일명 먼저'(기본 검색 모드: 파일명)인가.
 static FILENAME_FIRST: AtomicBool = AtomicBool::new(false);
+/// SEARCH2A: 작업 스레드가 읽는 '본문·위계 초성 찾기' 설정(검색을 넣기 전에 정함).
+static BODY_INITIALS: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     static UI: RefCell<Option<Ui>> = const { RefCell::new(None) };
@@ -616,6 +618,8 @@ fn event(h: HWND, e: Event) {
                     let sort = with(|u| ktm::backend::NAME_SORTS[u.name_sort % 4].0);
                     let max_results = with(|u| u.settings.bounded_max_results());
                     let skip_cloud_network = with(|u| u.settings.skip_cloud_network);
+                    // SEARCH2A: 작업 스레드가 이 검색의 '본문·위계 초성 찾기' 여부를 읽는다(작업을 넣기 전에 정함).
+                    BODY_INITIALS.store(with(|u| u.settings.body_initials), Ordering::Relaxed);
                     {
                         let mut p = tx.0.lock().unwrap();
                         if tab == Tab::All {
@@ -2897,6 +2901,7 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         "결과 밀도",
                         "파일 열기 방식",
                         "통합 보기(파일명·위계·본문 한 목록)",
+                        "본문·위계 초성 찾기(ㅂㄱㅅ → 보고서)",
                     ],
                     1 => &[
                         "저장 위치 표시",
@@ -2952,6 +2957,11 @@ unsafe fn draw(h: HWND, dc: HDC, r: RECT, clip: RECT) {
                         },
                         // SEARCHDEC1: 기본 켬. 끄면 예전처럼 파일명·위계·본문을 따로 찾아 합친다.
                         if s.unified_search {
+                            "켬(기본)".to_string()
+                        } else {
+                            "끔".to_string()
+                        },
+                        if s.body_initials {
                             "켬(기본)".to_string()
                         } else {
                             "끔".to_string()
@@ -3707,6 +3717,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: usize, l: isize) -> isize {
                                         s.open_clicks = if s.open_clicks == 1 { 2 } else { 1 }
                                     }
                                     (0, 6) => s.choose_unified_search(!s.unified_search),
+                                    (0, 7) => s.body_initials = !s.body_initials,
                                     (1, 0) => s.show_location = !s.show_location,
                                     (1, 1) => s.show_modified = !s.show_modified,
                                     (1, 2) => s.include_subfolders = !s.include_subfolders,
@@ -4727,6 +4738,7 @@ pub fn run() -> Result<(), String> {
                         };
                         if let Some(b) = backend.as_mut() {
                             b.set_expansion(ktm::abbrev::active());
+                            b.set_initials(BODY_INITIALS.load(Ordering::Relaxed));
                         }
                         if tab == Tab::All {
                             // Only the opt-in adapter queues All as one job. The legacy
@@ -4736,6 +4748,8 @@ pub fn run() -> Result<(), String> {
                             let content = ktm::backend::unified::content_query(&q);
                             // SEARCHDEC1: 파일명 원천이 실패해도 위계·본문을 보이고, '파일명 먼저'면 이름에 있을 때 거기서 끝낸다.
                             let options = ktm::backend::unified::window_options(FILENAME_FIRST.load(Ordering::Relaxed));
+                            // SEARCH2A: '나뉜 일치'는 위계 전수 조회 때 한 번 계산해 위계·본문 단이 나눠 쓴다.
+                            let mut split_rows: Option<ktm::backend::split::SplitRows> = None;
                             let session = ktm::backend::unified::collect_opts(max_results, &cancel, options, |kind, top| {
                                 use ktm::backend::unified::{source, Source};
                                 let source = source(kind, related_queries, pipe_mode);
@@ -4762,17 +4776,28 @@ pub fn run() -> Result<(), String> {
                                 let Some(q) = content.text.as_deref() else { return Ok(Answer::default()) };
                                 if source == Source::ContentPipe && top != 0 {
                                     let text = ktm::backend::unified::scoped_query(q, date_range, folder.as_deref(), ext.as_deref(), match_mode);
-                                    let rows = ktm::backend::pipe_search_limit(&pipe_name, &text, hierarchy, top)?;
+                                    let rows = ktm::backend::pipe_search_limit_opts(&pipe_name, &text, hierarchy, top,
+                                        BODY_INITIALS.load(Ordering::Relaxed))?;
                                     return Ok(Answer { rows,
                                         terms: ktm::backend::unified::query_terms(q),
                                         groups: kfind_core::split_semicolon_groups(q),
                                         ..Answer::default() });
                                 }
                                 if backend.is_none() { backend = Some(open(&root)?); }
+                                backend.as_mut().unwrap().set_initials(BODY_INITIALS.load(Ordering::Relaxed));
                                 if top == 0 {
-                                    return backend.as_mut().unwrap().search_snapshot(
+                                    let b = backend.as_mut().unwrap();
+                                    let mut answer = b.search_snapshot(
                                         q, hierarchy, date_range, folder.as_deref(), ext.as_deref(), match_mode,
-                                        Some(cancel.clone()), skip_cloud_network);
+                                        Some(cancel.clone()), skip_cloud_network)?;
+                                    if match_mode == tm_state::MatchMode::AllTerms {
+                                        let split = split_rows.get_or_insert_with(|| {
+                                            b.split_matches(q, date_range, folder.as_deref(), ext.as_deref(), Some(cancel.clone()))
+                                                .unwrap_or_default()
+                                        });
+                                        ktm::backend::unified::add_split(kind, &mut answer, split);
+                                    }
+                                    return Ok(answer);
                                 }
                                 backend.as_mut().unwrap().search_with_scope_ext_limit_cloud(
                                     q, hierarchy, date_range, folder.as_deref(), ext.as_deref(), match_mode,
@@ -4820,11 +4845,12 @@ pub fn run() -> Result<(), String> {
                                 });
                             }
                             if pipe_mode && !related_queries {
-                                let rows = ktm::backend::pipe_search_limit(
+                                let rows = ktm::backend::pipe_search_limit_opts(
                                     &pipe_name,
                                     &q,
                                     hierarchy,
                                     max_results,
+                                    BODY_INITIALS.load(Ordering::Relaxed),
                                 )?;
                                 let terms = q.split_whitespace().map(str::to_owned).collect();
                                 return Ok(Answer {
@@ -4898,17 +4924,19 @@ pub fn run() -> Result<(), String> {
                                 );
                             }
                             if pipe_mode {
-                                return ktm::backend::pipe_search_limit(
+                                return ktm::backend::pipe_search_limit_opts(
                                     &pipe_name,
                                     &q,
                                     hierarchy,
                                     max_results.min(ktm::export::EXPORT_LIMIT),
+                                    BODY_INITIALS.load(Ordering::Relaxed),
                                 );
                             }
                             if backend.is_none() {
                                 backend = Some(open(&root)?);
                             }
                             let b = backend.as_mut().unwrap();
+                            b.set_initials(BODY_INITIALS.load(Ordering::Relaxed));
                             let date_range =
                                 ktm::backend::date_range_for_filter(date_filter, custom_date_range);
                             let ans = b.search_with_scope_ext_limit(

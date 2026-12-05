@@ -27,7 +27,10 @@ pub struct Start {
     pub index_root: Option<PathBuf>,
     /// 앱 본문 문단 표(발췌·연관 검색용, 읽기 전용).
     pub paragraphs: Option<PathBuf>,
+    /// SEARCH2A: 본문·위계 초성 검색(앱 설정 `body_initials`, 없으면 켬).
+    #[serde(default = "default_on")] pub body_initials: bool,
 }
+fn default_on() -> bool { true }
 fn default_mode() -> String { "all".into() }
 fn default_sort() -> String { "relevance".into() }
 fn default_limit() -> usize { 80 }
@@ -135,6 +138,8 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
     let ext = (!request.extensions.is_empty()).then(|| request.extensions.join(","));
     // UNIFIED3: 파일명 문법 항목은 위계·본문 단에 낱말로 보내지 않는다.
     let content = unified::content_query(&request.query);
+    // SEARCH2A: '나뉜 일치'는 위계 전수 조회 때 한 번 계산해 위계·본문 단이 나눠 쓴다(조사 폴더 범위는 아래에서 거른다).
+    let mut split_rows: Option<backend::split::SplitRows> = None;
     let session = unified::collect_with(request.limit, cancel, true, |kind, top| {
         let mut answer = Answer::default();
         // 빈 조사 폴더를 전체 드라이브 검색으로 확대하지 않는다.
@@ -174,14 +179,23 @@ pub fn collect(request: &Start, cancel: &Arc<AtomicBool>, mut publish: impl FnMu
             if backend.is_none() {
                 let root = request.index_root.clone().map(Ok).unwrap_or_else(crate::paths::default_index)?;
                 let paragraphs = request.paragraphs.clone().or_else(crate::paragraphs::default_path);
-                backend = Some(Backend::open_readonly(&root)?
+                let mut opened = Backend::open_readonly(&root)?
                     .with_paragraphs(paragraphs)
-                    .with_related_queries(request.related_queries));
+                    .with_related_queries(request.related_queries);
+                opened.set_initials(request.body_initials);
+                backend = Some(opened);
             }
             // 본문 색인의 폴더 조건은 하위 폴더를 포함하지 않고, 확장자 조건은 색인 메타가 있어야 맞는다.
             // 둘 다 넘기지 않고 아래에서 경로로 거른다.
-            answer = backend.as_mut().unwrap().search_snapshot(text, kind == ResultKind::Hierarchy,
+            let b = backend.as_mut().unwrap();
+            answer = b.search_snapshot(text, kind == ResultKind::Hierarchy,
                 request.dates, None, None, mode, Some(cancel.clone()), true)?;
+            if mode == MatchMode::AllTerms && top == 0 {
+                let split = split_rows.get_or_insert_with(|| {
+                    b.split_matches(text, request.dates, None, None, Some(cancel.clone())).unwrap_or_default()
+                });
+                unified::add_split(kind, &mut answer, split);
+            }
         }
         // 중첩 조사 폴더도 하나의 원천 문서로 취급한다.
         let mut seen = std::collections::HashSet::new();
@@ -221,9 +235,14 @@ pub fn answer_json(answer: &Answer) -> Value {
 
 fn row_json(r: &Row) -> Value {
     // kfind 문서 번호는 앱 타임라인 번호와 다르므로 내보내지 않는다. 앱 동작은 path 를 쓴다.
-    json!({"path":r.path, "name":r.name, "parent":r.parent, "is_dir":r.is_dir,
+    let mut value = json!({"path":r.path, "name":r.name, "parent":r.parent, "is_dir":r.is_dir,
         "snippet":r.snippet, "location":r.location, "level":r.level, "count":r.count,
-        "tier":r.match_kinds.first().map(|k| unified::label(*k))})
+        "tier":r.match_kinds.first().map(|k| unified::label(*k))});
+    // SEARCH2A '나뉜 일치': 낱말마다 맞은 곳. 옛 화면은 모르는 열쇠를 무시한다.
+    if !r.split.is_empty() {
+        value["split"] = r.split.iter().map(|(word, place)| json!({"word":word, "where":place})).collect();
+    }
+    value
 }
 
 /// 커서의 내부 좌표를 외부로 내지 않고 세션마다 발행한 번호만 받는다.

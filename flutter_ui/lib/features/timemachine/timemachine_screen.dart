@@ -11,6 +11,7 @@ import '../../core/api/abbreviation_api.dart' show ApiCall;
 import '../../core/hierarchy_ffi.dart';
 import '../../core/instant_search.dart';
 import 'idle_indexing_status.dart';
+import 'result_actions.dart';
 import 'realtime_index_tile.dart';
 import 'search_engine_status.dart';
 import 'timemachine_colors.dart';
@@ -1019,6 +1020,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
     var idleSeconds = (_settings?['idle_seconds'] as num?)?.toInt() ?? 120;
     final secondsChoices = {...idleSecondsChoices, idleSeconds}.toList()..sort();
     var realtime = _settings?['realtime_index'] == true;
+    var bodyInitials = _settings?['body_initials'] != false;
     final saved=await showDialog<bool>(context:context,builder:(context)=>StatefulBuilder(builder:(context,update)=>AlertDialog(
       title:const Text('적용 확장자'),
       content:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -1029,11 +1031,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
           trailing:DropdownButton<int>(key:const ValueKey('tm-idle-seconds'),value:idleSeconds,onChanged:idleIndexing?(value){if(value!=null)update(()=>idleSeconds=value);}:null,
             items:[for(final seconds in secondsChoices) DropdownMenuItem(value:seconds,child:Text(idleSecondsLabel(seconds)))])),
         RealtimeIndexTile(api:_api,value:realtime,onChanged:(value)=>update(()=>realtime=value)),
+        SwitchListTile(key:const ValueKey('tm-body-initials'),contentPadding:EdgeInsets.zero,title:const Text('본문·위계 초성 찾기'),subtitle:const Text('ㅂㄱㅅ 처럼 초성만 쳐도 본문·위계에서 보고서·보건소를 찾습니다. 색인 크기는 늘지 않습니다.'),value:bodyInitials,onChanged:(value)=>update(()=>bodyInitials=value)),
         ListTile(key:const ValueKey('tm-extra-folders'),contentPadding:EdgeInsets.zero,title:const Text('추가 폴더 (이동식·네트워크)'),subtitle:const Text('파일 이름 검색에만 더합니다.'),trailing:const Icon(Icons.chevron_right),onTap:_editExtraFolders),
       ])),
       actions:[TextButton(onPressed:()=>Navigator.pop(context,false),child:const Text('취소')),FilledButton(onPressed:()=>Navigator.pop(context,true),child:const Text('저장'))],
     )));
-    if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds..['realtime_index']=realtime);
+    if(saved==true&&mounted)await _saveSettings(Map<String,Object?>.from(_settings!)..['extensions']=values..['rust_content_index']=useRust..['idle_indexing']=idleIndexing..['idle_seconds']=idleSeconds..['realtime_index']=realtime..['body_initials']=bodyInitials);
   }
   Future<void> _editExtraFolders() async {
     await showDialog<void>(context:context,builder:(context)=>ExtraFoldersDialog(api:_api,settings:Map<String,Object?>.from(_settings ?? {}),save:(next) async {
@@ -1124,8 +1127,9 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   }
   Future<void> _openItem(TimemachineItem item) =>
       _openDocument(item.id > 0 ? {'id': item.id} : {'path': item.fullPath});
-  Future<void> _revealItem(TimemachineItem item) async {
-    try { final response = await _api.command('reveal', {'id':item.id});
+  Future<void> _revealItem(TimemachineItem item) => _revealId(item.id);
+  Future<void> _revealId(int id) async {
+    try { final response = await _api.command('reveal', {'id':id});
       if (response['ok'] != true && mounted) setState(() => _error = '${response['message'] ?? '폴더를 열지 못했습니다.'}');
     } catch (_) { if (mounted) setState(() => _error = '폴더를 열지 못했습니다. 앱 연결을 확인해 주세요.'); }
   }
@@ -1403,6 +1407,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         child: InkWell(
           onTap: () => _previewContentResult(result),
           onDoubleTap: () => _openContentResult(result),
+          // SEARCH2A: 본문·위계 결과도 이름 찾기·통합 보기와 같은 오른쪽 클릭 메뉴.
+          onSecondaryTapUp: (details) => showResultMenu(context, details.globalPosition,
+              path: result.path ?? '', name: result.fileName, isDir: false,
+              canReveal: result.id != null || (result.path ?? '').isNotEmpty,
+              onOpen: () => _openContentResult(result),
+              onReveal: () => result.id != null ? _revealId(result.id!) : _revealPath(result.path!)),
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -1707,6 +1717,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                                 'path': item.fullPath, 'kind': item.kind,
                               }, query: _search.text.trim())),
                               onDoubleTap: () => _openItem(item),
+                              // SEARCH2A: 결과 줄 공통 메뉴(열기·폴더 열기·경로 복사·이름 복사).
+                              onSecondaryTapUp: (details) => showResultMenu(context, details.globalPosition,
+                                  path: item.fullPath, name: item.name, isDir: item.kind == 'folder',
+                                  canReveal: item.id > 0 || item.fullPath.isNotEmpty,
+                                  onOpen: () => _openItem(item),
+                                  onReveal: () => item.id > 0 && item.kind != 'folder' ? _revealItem(item) : _revealPath(item.fullPath)),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                 child: Row(

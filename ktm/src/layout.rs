@@ -1941,6 +1941,7 @@ mod tests {
             doc_id: 0,
             is_dir: false,
             path_match: false,
+            split: Vec::new(),
             path: format!("C:\\{name}"),
             name: name.into(),
             parent: "C:\\".into(),

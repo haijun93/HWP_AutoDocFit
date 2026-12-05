@@ -724,6 +724,83 @@ impl Segment {
         Ok(out)
     }
 
+    /// SEARCH2A: 초성 무늬에 맞는 후보 구간과 그 추정 문장 수를 `out`에 더한다.
+    /// 2·3글자 무늬는 같은 길이의 조각 열쇠 가운데 무늬에 맞는 것(정답 그대로, 수 = 조각의 문장 수). 4글자 이상은 자리
+    /// j..j+3에 맞는 3글자 조각 집합을 구해, 뒤에서부터 '끝 두 글자로 이어지는 다음 조각이 있는' 것만 남긴 뒤 이어 붙인다
+    /// (수 = 이은 조각 가운데 가장 적은 문장 수, 이어진 글인지는 본문 확인이 가린다).
+    pub(crate) fn initials_spans(&self, pattern: &crate::initials::Pattern, out: &mut HashMap<String, u64>) -> Result<()> {
+        use crate::initials::{Exact, Slot};
+        use fst::{IntoStreamer, Streamer};
+        let slots = pattern.slots();
+        let grams = |want: &[Slot]| -> Result<Vec<(String, u64)>> {
+            let mut found = Vec::new();
+            let mut stream = self.dict.search(Exact { slots: want }).into_stream();
+            while let Some((k, off)) = stream.next() {
+                if let Ok(s) = std::str::from_utf8(k) {
+                    found.push((s.to_owned(), self.posting_len_at(off)?));
+                }
+            }
+            Ok(found)
+        };
+        if slots.len() <= 3 {
+            for (s, n) in grams(slots)? {
+                *out.entry(s).or_default() += n;
+            }
+            return Ok(());
+        }
+        let head2 = |s: &str| s.chars().take(2).collect::<String>();
+        let tail2 = |s: &str| s.chars().skip(1).collect::<String>();
+        let mut sets: Vec<Vec<(String, u64)>> = (0..=slots.len() - 3).map(|j| grams(&slots[j..j + 3])).collect::<Result<_>>()?;
+        for j in (0..sets.len() - 1).rev() {
+            let heads: std::collections::HashSet<String> = sets[j + 1].iter().map(|(s, _)| head2(s)).collect();
+            sets[j].retain(|(s, _)| heads.contains(&tail2(s)));
+        }
+        // 이어 붙이는 중간 후보 상한: 추정 문장 수가 많은 것부터.
+        const WIDTH: usize = 4096;
+        let mut chains: Vec<(String, u64)> = std::mem::take(&mut sets[0]);
+        for set in &sets[1..] {
+            let mut by_head: HashMap<String, Vec<&(String, u64)>> = HashMap::new();
+            for g in set {
+                by_head.entry(head2(&g.0)).or_default().push(g);
+            }
+            let mut next = Vec::new();
+            for (s, n) in &chains {
+                let key: String = s.chars().rev().take(2).collect::<Vec<_>>().into_iter().rev().collect();
+                for g in by_head.get(&key).into_iter().flatten() {
+                    let mut t = s.clone();
+                    t.push(g.0.chars().last().unwrap_or_default());
+                    next.push((t, (*n).min(g.1)));
+                }
+            }
+            next.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            next.truncate(WIDTH);
+            chains = next;
+        }
+        for (s, n) in chains {
+            *out.entry(s).or_default() += n;
+        }
+        Ok(())
+    }
+
+    /// 열쇠 비트맵의 원소 수를 roaring 표준 직렬화 머리글에서 바로 읽는다(비트맵을 풀지 않는다).
+    fn posting_len_at(&self, off: u64) -> Result<u64> {
+        let post = self.section(POST);
+        let at = |i: usize| -> Option<u32> { post.get(off as usize + i..off as usize + i + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) };
+        let bad = || Error::Corrupt(format!("segment {}: posting header", self.id));
+        let cookie = at(0).ok_or_else(bad)?;
+        let (size, header) = if cookie & 0xFFFF == 12347 {
+            let size = (cookie >> 16) as usize + 1;
+            (size, 4 + size.div_ceil(8))
+        } else if cookie == 12346 {
+            (at(4).ok_or_else(bad)? as usize, 8)
+        } else {
+            return Ok(self.posting_at(off)?.len());
+        };
+        let start = off as usize + header;
+        let bytes = post.get(start..start + size * 4).ok_or_else(bad)?;
+        Ok(bytes.chunks_exact(4).map(|c| u16::from_le_bytes([c[2], c[3]]) as u64 + 1).sum())
+    }
+
     /// 폴더 키 구간만 훑어 (폴더, 문서 비트맵)을 꺼낸다(사전 전체를 훑지 않는다).
     pub(crate) fn folder_postings(&self) -> Result<Vec<(String, RoaringBitmap)>> {
         use fst::{IntoStreamer, Streamer};

@@ -15,6 +15,56 @@ from docfit_app import kfind_process as kp
 
 ACTIONS = ("status", "install", "uninstall")
 
+# SEARCH2A: 설치된 서비스가 `status`로 알리는 검색 기능(`crates/kfind/src/pipe.rs`의 `FEATURES`)과 화면 이름.
+# 이 앱이 기대하는 기능이 서비스에 없으면 진단 줄에 '없는 기능'으로 보인다.
+FEATURE_LABELS = {
+    "names_snapshot": "통합 보기 전체 결과",
+    "names_suggest": "오타 제안",
+    "names_path_match": "폴더 이름 함께 찾기",
+    "body_initials": "본문·위계 초성 찾기",
+    "names_alt_scan": "약어 빠른 찾기",
+}
+REINSTALL_HINT = "새 설치 파일로 앱을 다시 설치하면 서비스도 새 판으로 바뀝니다."
+
+
+def describe_service(status=None, error=None):
+    """서비스 `status` 응답(또는 연결 실패 사유)으로 진단 줄을 만든다. 화면에 그대로 보이는 쉬운 말.
+
+    돌려주는 값: ``{"line": 글, "version": 판 또는 None, "features": [있는 기능], "missing": [없는 기능]}``.
+    """
+    if status is None:
+        reason = f" ({error})" if error else ""
+        return {"line": f"진단: 서비스에 연결하지 않았어요{reason}. 꺼져 있으면 '관리자 권한으로 켜기'를 눌러 주세요.",
+                "version": None, "features": [], "missing": list(FEATURE_LABELS)}
+    from docfit_app.kfind_client import EXPECTED_VERSIONS
+    version = status.get("version")
+    parts = [f"진단: 서비스 {version or '판 모름'}"]
+    if any(status.get(k) != v for k, v in EXPECTED_VERSIONS.items()):
+        parts.append("색인 형식이 앱과 달라요(" + REINSTALL_HINT + ")")
+    listed = status.get("features")
+    if not isinstance(listed, list):
+        parts.append("기능 목록을 알리지 않는 예전 판이에요. 새 검색 기능 일부가 동작하지 않을 수 있어요. " + REINSTALL_HINT)
+        return {"line": " · ".join(parts), "version": version, "features": [], "missing": list(FEATURE_LABELS)}
+    have = [f for f in FEATURE_LABELS if f in listed]
+    missing = [f for f in FEATURE_LABELS if f not in listed]
+    parts.append(f"검색 기능 {len(have)}/{len(FEATURE_LABELS)}")
+    if missing:
+        parts.append("없는 기능: " + ", ".join(FEATURE_LABELS[f] for f in missing) + " — " + REINSTALL_HINT)
+    else:
+        parts.append("모두 있음(" + ", ".join(FEATURE_LABELS[f] for f in have) + ")")
+    return {"line": " · ".join(parts), "version": version, "features": have, "missing": missing}
+
+
+def _read_service_status():
+    """설치된 서비스에 `status` 한 번(읽기만). 판 번호 검사로 막지 않고 응답을 그대로 받는다."""
+    import time
+    from docfit_app.kfind_client import KfindClient
+    client = KfindClient(timeout=1.0)
+    response = client._exchange({"command": "status"}, time.monotonic() + 1.0)
+    if not isinstance(response, dict):
+        raise RuntimeError("응답 형식 오류")
+    return response
+
 
 def _query_service_state() -> str | None:
     """`sc query`로 서비스 상태를 읽는다: RUNNING·STOPPED·…, 서비스가 없으면 None."""
@@ -33,7 +83,8 @@ def _query_service_state() -> str | None:
 
 
 class IndexServiceController:
-    def __init__(self, *, query_state=None, install=None, uninstall=None, pipe_alive=None):
+    def __init__(self, *, query_state=None, install=None, uninstall=None, pipe_alive=None, read_status=None):
+        self._read_status = read_status or _read_service_status
         self._query_state = query_state or _query_service_state
         self._install = install or kp.install_service
         self._uninstall = uninstall or kp.uninstall_service
@@ -47,9 +98,20 @@ class IndexServiceController:
         state = self._query_state()
         with self._lock:
             job, message, ok = self._job, self._message, self._ok
+        alive = bool(self._pipe_alive())
         return {"ok": True, "supported": os.name == "nt" or self._query_state is not _query_service_state,
                 "installed": state is not None, "running": state == "RUNNING", "service_state": state,
-                "pipe_alive": bool(self._pipe_alive()), "busy": job, "message": message, "last_ok": ok}
+                "pipe_alive": alive, "busy": job, "message": message, "last_ok": ok,
+                "diagnostics": self._diagnose(alive)}
+
+    def _diagnose(self, alive):
+        """SEARCH2A: 서비스 판·검색 기능 진단 줄. 파이프가 없으면 묻지 않는다(읽기만, 실패해도 상태는 그대로)."""
+        if not alive:
+            return describe_service(None, "꺼져 있음")
+        try:
+            return describe_service(self._read_status())
+        except Exception as exc:  # 진단 실패가 설정 화면을 막지 않게 한다.
+            return describe_service(None, type(exc).__name__)
 
     def _start(self, job, func):
         with self._lock:
