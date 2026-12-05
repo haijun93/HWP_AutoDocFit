@@ -1850,7 +1850,9 @@ class TimemachineService:
             items = [{"id": row["id"], "name": row["name"], "kind": row["kind"],
                       "size": row["size"], "mtime": row["mtime"], "ctime": row["ctime"],
                       "work_time": row["work_time"], "flags": row["flags"], "cloud": row["cloud"],
-                      "folder": os.path.dirname(row["path"])} for row in rows]
+                      "folder": os.path.dirname(row["path"]),
+                      # FOLDERQ2: 낱말 일부가 폴더 이름에만 있는 '경로 일치'(이름 일치 뒤에 온다).
+                      **({"match": "path"} if row.get("match") == "path" else {})} for row in rows]
             return {"ok": True, "items": items, **({"query_notice": notice} if notice else {})}
         if action in ("day_counts", "hour_density"):
             filters = self._filter_args(payload)
