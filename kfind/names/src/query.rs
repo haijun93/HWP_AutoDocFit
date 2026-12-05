@@ -770,6 +770,9 @@ struct Plan<'q> {
     primary: Option<Finder<'q>>,
     /// 비교형 낱말이 없을 때 원래 이름 덩어리를 훑을 기호 낱말(후보만 좁히고 `accept`가 다시 확인).
     name_primary: Option<Finder<'q>>,
+    /// SEARCH2A: 1차 낱말이 없고 `(a|b)` 묶음(갈래가 모두 비교형 낱말)만 있는 질의(약어 넓히기 `(기재부|기획재정부)`,
+    /// 혼용 갈래). 갈래마다 비교형 덩어리를 SIMD로 찾아 후보를 모으고 `accept`가 다시 확인한다(모든 항목 확인을 피함).
+    alt_primary: Vec<Finder<'q>>,
     /// 등급을 매길 첫 낱말.
     first: Option<&'q [u8]>,
     others: Vec<Finder<'q>>,
@@ -1020,6 +1023,37 @@ impl<'q> Plan<'q> {
             (None, Some(f)) => Some((f, v.name_off, v.name)),
             (None, None) => None,
         };
+        if found.is_none() && !self.alt_primary.is_empty() {
+            // 갈래마다 찾아 후보 번호를 모은 뒤(차례대로) 조건 전부를 확인한다.
+            let (off, pool) = (v.fold_off, v.fold);
+            let base = off[a as usize] as usize;
+            let hay = &pool[base..off[b as usize] as usize];
+            let mut cands: Vec<u32> = Vec::new();
+            let mut n = 0u32;
+            for fin in &self.alt_primary {
+                let (mut pos, mut cur) = (0usize, a as usize);
+                while pos < hay.len() {
+                    let Some(r) = fin.find(&hay[pos..]) else { break };
+                    let p = (base + pos + r) as u32;
+                    cur += off[cur..b as usize].partition_point(|&o| o <= p) - 1;
+                    cands.push(cur as u32);
+                    cur += 1;
+                    pos = off[cur] as usize - base;
+                    n += 1;
+                    if (n & 0x3FFF) == 0 && cancelled(cancel) {
+                        return Err(Error::Cancelled);
+                    }
+                }
+            }
+            cands.sort_unstable();
+            cands.dedup();
+            for i in cands {
+                if self.accept(v, i, false, check_path) {
+                    self.take(v, i, &mut out, collect);
+                }
+            }
+            return Ok(out);
+        }
         let Some((fin, off, pool)) = found else {
             for i in a..b {
                 if (i & 0xFFFF) == 0 && cancelled(cancel) {
@@ -1271,9 +1305,26 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]], hints:
             .max_by_key(|w| w.len())
             .map(|w| Finder::new(w.as_bytes()))
     };
+    let alt_primary = if primary.is_some() || name_primary.is_some() {
+        Vec::new()
+    } else {
+        q.any
+            .iter()
+            .find(|g| !g.is_empty() && g.iter().all(|t| matches!(t, NameTerm::Word(w) if !w.is_empty())))
+            .map(|g| {
+                g.iter()
+                    .filter_map(|t| match t {
+                        NameTerm::Word(w) => Some(Finder::new(w.as_slice())),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
     Plan {
         primary,
         name_primary,
+        alt_primary,
         first: q.words.first().map(|w| w.as_slice()),
         others,
         not: q.not.iter().map(|w| Finder::new(w.as_slice())).collect(),
@@ -1298,6 +1349,43 @@ fn plan<'q>(v: &View, q: &'q Query, opts: &Options, reduced: &[&'q [u8]], hints:
         walk_all,
         deny: opts.deny.clone(),
     }
+}
+
+/// 측정·시험용: 질의가 후보를 무엇으로 좁혀 훑는가.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanKind {
+    /// 가장 긴 비교형 낱말을 SIMD로 찾는다.
+    Word,
+    /// 원래 이름 덩어리에서 기호 낱말을 찾는다.
+    Symbol,
+    /// SEARCH2A: `(a|b)` 묶음의 갈래마다 찾아 후보를 합친다.
+    Alternatives,
+    /// 좁힐 것이 없어 모든 항목을 확인한다.
+    Every,
+}
+
+pub fn scan_kind(v: &View, q: &Query, opts: &Options) -> ScanKind {
+    let reduced = reduce_words(&q.words);
+    let hints = scan_hints(q);
+    let p = plan(v, q, opts, &reduced, &hints);
+    match (&p.primary, &p.name_primary) {
+        (Some(_), _) => ScanKind::Word,
+        (None, Some(_)) => ScanKind::Symbol,
+        _ if !p.alt_primary.is_empty() => ScanKind::Alternatives,
+        _ => ScanKind::Every,
+    }
+}
+
+/// 와일드카드·초성 하나뿐인 묶음의 고정 조각(후보 좁히기용).
+fn scan_hints(q: &Query) -> Vec<Vec<u8>> {
+    q.any
+        .iter()
+        .filter_map(|g| match g.as_slice() {
+            [NameTerm::Wild(w)] => Some(wild_hint(w)).filter(|h| !h.is_empty()),
+            [NameTerm::Initials(p)] => Some(initials_hint(p)).filter(|h| !h.is_empty()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn run(
@@ -1325,15 +1413,7 @@ fn run_keyed(
 ) -> Result<Keyed> {
     check(q)?;
     let reduced = reduce_words(&q.words);
-    let hints: Vec<Vec<u8>> = q
-        .any
-        .iter()
-        .filter_map(|g| match g.as_slice() {
-            [NameTerm::Wild(w)] => Some(wild_hint(w)).filter(|h| !h.is_empty()),
-            [NameTerm::Initials(p)] => Some(initials_hint(p)).filter(|h| !h.is_empty()),
-            _ => None,
-        })
-        .collect();
+    let hints = scan_hints(q);
     let p = plan(v, q, opts, &reduced, &hints);
     let cancel = opts.cancel.as_deref();
     let threads = rayon::current_num_threads().max(1);
