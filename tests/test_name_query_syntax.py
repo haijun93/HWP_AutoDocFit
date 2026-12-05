@@ -257,10 +257,16 @@ class TimelineSyntaxTest(unittest.TestCase):
         self.assertEqual(sum(v["total"] for v in self.store.day_counts(
             datetime.fromtimestamp(self.now).year, datetime.fromtimestamp(self.now).month, query="*.pdf").values()), 1)
 
-    def test_plain_query_is_still_one_phrase(self):
+    def test_plain_query_needs_every_word_and_quotes_keep_one_phrase(self):
+        # FOLDERQ2(사용자 승인 2026-12-05): 보통 입력은 '구절 하나'가 아니라 낱말 모두 일치(앱 '이름 찾기'·
+        # 퀵몽땅검색과 같은 규칙)로 바뀌었다. 구절로 찾던 동작은 큰따옴표 입력으로 그대로 확인한다.
         self.assertEqual(self.names("가 계획"), ["가 계획.hwpx"])
-        self.assertEqual(self.names("계획 가"), [])
+        self.assertEqual(self.names("계획 가"), ["가 계획.hwpx"])
+        self.assertEqual(self.names("가 결산"), [])
+        self.assertEqual(self.names('"가 계획"'), ["가 계획.hwpx"])
+        self.assertEqual(self.names('"계획 가"'), [])
         self.assertEqual(self.names("결산_"), ["다 결산_안.hwp"])
+        self.assertEqual(self.names('"결산_"'), ["다 결산_안.hwp"])
 
 
 class TimelineNoticeTest(FileSearchNamesIndexTest):

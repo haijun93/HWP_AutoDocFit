@@ -2199,7 +2199,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   }
   Widget _timeline() {
     if (_items.isEmpty && !_loading) return const Center(child: Padding(padding: EdgeInsets.all(24), child: Text('이 기간에 기록된 파일이 없습니다.')));
-    final entries = _groupTimeline(_items);
+    // FOLDERQ2: 이름 검색이면 이름에 직접 맞은 파일(시간순) 뒤에, 낱말 일부가 폴더 이름에만 있는 '경로 일치'
+    // 파일(시간순)을 따로 묶는다. 서비스도 이 순서로 보낸다(이름 일치가 다 끝난 쪽부터 경로 일치).
+    final viaPath = _items.where((item) => item.pathMatch).toList();
+    final entries = _groupTimeline(viaPath.isEmpty ? _items : _items.where((item) => !item.pathMatch).toList());
+    final pathStart = viaPath.isEmpty ? -1 : entries.length;
+    if (viaPath.isNotEmpty) entries.addAll(_groupTimeline(viaPath));
     final count = entries.length + (_loading || _more ? 1 : 0);
     return ListView.builder(
       controller: _scroll,
@@ -2214,11 +2219,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         final day = DateTime(entryDate.year, entryDate.month, entryDate.day);
         final prevDate = index == 0 ? null : (entries[index - 1].isGroup ? entries[index - 1].hourStart! : entries[index - 1].localTime!);
         final prevDay = prevDate == null ? null : DateTime(prevDate.year, prevDate.month, prevDate.day);
-        final showHeading = index == 0 || prevDay == null || !_sameDay(day, prevDay);
+        final showHeading = index == 0 || index == pathStart || prevDay == null || !_sameDay(day, prevDay);
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (index == pathStart) _pathSection(viaPath),
             if (showHeading)
               Padding(padding: const EdgeInsets.fromLTRB(24, 14, 8, 6), child: Text(_localizedDayHeading(day), style: Theme.of(context).textTheme.titleSmall)),
             if (entry.isGroup)
@@ -2229,6 +2235,41 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         );
       },
     );
+  }
+
+  /// FOLDERQ2: 경로 일치 구역 머리. 폴더마다 '폴더 · 파일 N개'(지금까지 불러온 목록 기준, 많은 순 3개).
+  Widget _pathSection(List<TimemachineItem> viaPath) {
+    final byFolder = <String, int>{};
+    for (final item in viaPath) {
+      byFolder[item.folder] = (byFolder[item.folder] ?? 0) + 1;
+    }
+    final folders = byFolder.entries.toList()..sort((a, b) => b.value.compareTo(a.value));
+    final theme = Theme.of(context);
+    return Padding(
+      key: const ValueKey('tm-path-section'),
+      padding: const EdgeInsets.fromLTRB(24, 18, 12, 2),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+        Row(children: [
+          Icon(Icons.folder_outlined, size: 18, color: TimemachineColors.of(context).blue),
+          const SizedBox(width: 6),
+          Flexible(child: Text('폴더 이름으로 찾은 파일 · 경로 일치', style: theme.textTheme.titleSmall)),
+        ]),
+        const SizedBox(height: 4),
+        Wrap(spacing: 6, runSpacing: 4, children: [
+          for (final folder in folders.take(3))
+            Tooltip(
+              message: '${folder.key}\n지금까지 불러온 목록에서 센 수입니다.',
+              child: _Badge('${_folderLabel(folder.key)} · 폴더 · 파일 ${folder.value}개'),
+            ),
+          if (folders.length > 3) _Badge('외 폴더 ${folders.length - 3}개'),
+        ]),
+      ]),
+    );
+  }
+
+  static String _folderLabel(String folder) {
+    final parts = folder.split(RegExp(r'[\\/]')).where((part) => part.isNotEmpty).toList();
+    return parts.isEmpty ? folder : parts.last;
   }
 
   Widget _hourGroupCard(_TimelineEntry group) {
@@ -2310,7 +2351,7 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                         children: [
                           _marked(item.name, _contentMode ? '' : _query, maxLines: 1, style: const TextStyle(fontWeight: FontWeight.w600)),
                           Text('${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}  ·  ${item.folder}', maxLines: 1, overflow: TextOverflow.ellipsis, style: Theme.of(context).textTheme.bodySmall),
-                          Wrap(spacing: 4, children: [if (item.flags.contains('copied')) const _Badge('복사됨'), if (item.flags.contains('new')) const _Badge('새 문서')]),
+                          Wrap(spacing: 4, children: [if (item.pathMatch) const _Badge('경로 일치'), if (item.flags.contains('copied')) const _Badge('복사됨'), if (item.flags.contains('new')) const _Badge('새 문서')]),
                         ],
                       ),
                     ),
