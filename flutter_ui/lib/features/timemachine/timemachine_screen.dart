@@ -11,6 +11,7 @@ import '../../core/api/abbreviation_api.dart' show ApiCall;
 import '../../core/hierarchy_ffi.dart';
 import '../../core/instant_search.dart';
 import 'idle_indexing_status.dart';
+import 'result_actions.dart';
 import 'realtime_index_tile.dart';
 import 'search_engine_status.dart';
 import 'timemachine_colors.dart';
@@ -1126,8 +1127,9 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
   }
   Future<void> _openItem(TimemachineItem item) =>
       _openDocument(item.id > 0 ? {'id': item.id} : {'path': item.fullPath});
-  Future<void> _revealItem(TimemachineItem item) async {
-    try { final response = await _api.command('reveal', {'id':item.id});
+  Future<void> _revealItem(TimemachineItem item) => _revealId(item.id);
+  Future<void> _revealId(int id) async {
+    try { final response = await _api.command('reveal', {'id':id});
       if (response['ok'] != true && mounted) setState(() => _error = '${response['message'] ?? '폴더를 열지 못했습니다.'}');
     } catch (_) { if (mounted) setState(() => _error = '폴더를 열지 못했습니다. 앱 연결을 확인해 주세요.'); }
   }
@@ -1405,6 +1407,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
         child: InkWell(
           onTap: () => _previewContentResult(result),
           onDoubleTap: () => _openContentResult(result),
+          // SEARCH2A: 본문·위계 결과도 이름 찾기·통합 보기와 같은 오른쪽 클릭 메뉴.
+          onSecondaryTapUp: (details) => showResultMenu(context, details.globalPosition,
+              path: result.path ?? '', name: result.fileName, isDir: false,
+              canReveal: result.id != null || (result.path ?? '').isNotEmpty,
+              onOpen: () => _openContentResult(result),
+              onReveal: () => result.id != null ? _revealId(result.id!) : _revealPath(result.path!)),
           child: Padding(
             padding: const EdgeInsets.all(12),
             child: Column(
@@ -1709,6 +1717,12 @@ class _TimemachineScreenState extends State<TimemachineScreen> {
                                 'path': item.fullPath, 'kind': item.kind,
                               }, query: _search.text.trim())),
                               onDoubleTap: () => _openItem(item),
+                              // SEARCH2A: 결과 줄 공통 메뉴(열기·폴더 열기·경로 복사·이름 복사).
+                              onSecondaryTapUp: (details) => showResultMenu(context, details.globalPosition,
+                                  path: item.fullPath, name: item.name, isDir: item.kind == 'folder',
+                                  canReveal: item.id > 0 || item.fullPath.isNotEmpty,
+                                  onOpen: () => _openItem(item),
+                                  onReveal: () => item.id > 0 && item.kind != 'folder' ? _revealItem(item) : _revealPath(item.fullPath)),
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                                 child: Row(

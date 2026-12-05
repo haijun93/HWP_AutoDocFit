@@ -8,6 +8,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'result_actions.dart';
 import 'timemachine_api.dart';
 import 'timemachine_colors.dart';
 
@@ -396,6 +397,10 @@ class UnifiedResultsView extends StatelessWidget {
                   key: ValueKey('tm-unified-row-${row.path}'),
                   onTap: row.isDir ? null : () => onPreview(row),
                   onDoubleTap: () => onOpen(row),
+                  // SEARCH2A: 오른쪽 클릭 메뉴는 이름 찾기·본문·위계 탭과 같다(퀵몽땅검색 창 메뉴와 같은 이름·순서).
+                  onSecondaryTapUp: (details) => showResultMenu(context, details.globalPosition,
+                      path: row.path, name: row.name, isDir: row.isDir,
+                      onOpen: () => onOpen(row), onReveal: () => onReveal(row)),
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
                     child: Row(children: [

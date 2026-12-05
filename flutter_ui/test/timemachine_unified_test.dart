@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:docfit_ui/core/theme/app_theme.dart';
 import 'package:docfit_ui/features/timemachine/timemachine_screen.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -256,6 +257,30 @@ void main() {
     await tester.tap(find.byKey(ValueKey('tm-unified-reveal-$path')));
     await tester.pumpAndSettle();
     expect(find.text('현재 조사 폴더 안의 문서만 열 수 있습니다.'), findsOneWidget);
+  });
+
+  testWidgets('통합 보기 결과 줄도 오른쪽 클릭 메뉴가 3탭과 같다(SEARCH2A)', (tester) async {
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied.add('${(call.arguments as Map)['text']}');
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final api = _Api(unified: true);
+    await _pumpScreen(tester, api);
+    await _type(tester, '예산');
+    final path = _first.first['path']! as String;
+    final row = find.byKey(ValueKey('tm-unified-row-$path'));
+    for (final item in ['copyPath', 'copyName', 'reveal', 'open']) {
+      await tester.tap(row, buttons: kSecondaryButton);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('tm-result-menu-copyName')), findsOneWidget);
+      await tester.tap(find.byKey(ValueKey('tm-result-menu-$item')));
+      await tester.pumpAndSettle();
+    }
+    expect(copied, [path, _first.first['name']]);
+    expect(api.of('reveal').single, {'path': path});
+    expect(api.of('open').single, {'path': path});
   });
 
   testWidgets('폴더 결과는 폴더 꼬리표로 보이고 열기만 하며 미리보기를 부르지 않는다', (tester) async {
