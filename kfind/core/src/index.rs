@@ -26,6 +26,26 @@ pub(crate) struct SegView {
     pub doc_deleted: RoaringBitmap,
 }
 
+/// SEARCH2A '나뉜 낱말': 낱말 하나가 들어 있는 문서와 그 문서에서 그 낱말이 든 가장 높은 위계 문장.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WordDoc {
+    /// 낱말이 든 문장 가운데 가장 높은(작은) 위계.
+    pub level: u8,
+    /// 그 문장의 문단 번호(같은 위계면 앞 문단).
+    pub para: u32,
+}
+
+/// `Index::word_docs` 결과.
+#[derive(Clone, Debug, Default)]
+pub struct WordDocs {
+    /// 입력 낱말 순서대로, 문서 ID → 그 낱말의 가장 높은 위계 문장. 본문에서 찾을 수 없는 낱말(2글자 미만 등)은 빈 표.
+    pub words: Vec<HashMap<u64, WordDoc>>,
+    /// 모든 낱말이 한 문장에 함께 있는 문서(보통 본문·위계 검색이 이미 찾는 문서).
+    pub together: std::collections::HashSet<u64>,
+    /// 문서 ID → 날짜.
+    pub dates: HashMap<u64, i64>,
+}
+
 /// 목록 파일을 읽고 조각을 연다. 읽는 사이 쓰는 쪽이 조각을 합쳐 지웠으면 새 목록으로 다시 시도한다.
 pub(crate) fn load_views(dir: &Path, reuse: &[Arc<Segment>]) -> Result<(Manifest, Vec<Arc<Segment>>)> {
     let mut last: Option<Error> = None;
@@ -101,6 +121,9 @@ pub struct SearchOptions {
     pub wildcards: Vec<String>,
     /// 와일드카드 검사 한도 초과 여부(결과가 부분적일 수 있음).
     pub partial: bool,
+    /// SEARCH2A 본문·위계 초성 검색: 초성 무늬 낱말(`ㅂㄱㅅ`·`보고ㅅ`)을 색인 어절에서 찾은 구간 '또는'으로 찾는다
+    /// (`crate::initials`). 기본 끔(라이브러리 뜻 그대로). 퀵몽땅검색·색인 서비스가 설정에 따라 켠다.
+    pub initials: bool,
 }
 
 impl Default for SearchOptions {
@@ -123,6 +146,7 @@ impl Default for SearchOptions {
             topic_rank_weight: 0.0,
             wildcards: Vec::new(),
             partial: false,
+            initials: false,
         }
     }
 }
@@ -321,6 +345,10 @@ fn candidate_docs_for_word(seg: &Segment, w: &str) -> Result<Option<RoaringBitma
 }
 
 fn candidate_docs_for_qword(seg: &Segment, w: &QueryWord) -> Result<Option<RoaringBitmap>> {
+    // 초성 무늬는 구간마다 따로 맞으므로 문서 후보로 좁히지 않는다.
+    if w.alts.is_some() {
+        return Ok(None);
+    }
     let s = candidate_docs_for_word(seg, &w.text)?;
     match &w.pieces {
         None => Ok(s),
@@ -566,7 +594,7 @@ fn wildcard_match(pattern: &str, text: &str) -> bool {
 /// `restrict`가 있으면 그 안에서만 판정한다: 정답 일치가 `restrict` 안에 있을 때(질의 이력 캐시의 좁히기) 결과는
 /// 제한 없이 판정한 것과 같다(모든 단계가 교집합·합집합이고 붙어 있는 일치는 일치의 부분집합이다).
 fn eval_seg(seg: &Segment, words: &[QueryWord], restrict: Option<&RoaringBitmap>, budget: &mut Budget) -> Result<SegSets> {
-    let is_short = |w: &QueryWord| w.pieces.is_none() && w.text.chars().count() <= 3;
+    let is_short = |w: &QueryWord| w.pieces.is_none() && w.alts.is_none() && w.text.chars().count() <= 3;
     let mut acc: Option<RoaringBitmap> = restrict.cloned();
     // 1. 2·3글자 낱말: 작은 비트맵부터 교집합.
     let mut short: Vec<RoaringBitmap> = Vec::new();
@@ -590,7 +618,17 @@ fn eval_seg(seg: &Segment, words: &[QueryWord], restrict: Option<&RoaringBitmap>
     let mut strict_acc: Option<RoaringBitmap> = None;
     for w in words.iter().filter(|w| !is_short(w)) {
         budget.check()?;
-        let s = strict(seg, &w.text, acc.as_ref(), budget)?;
+        let s = match &w.alts {
+            // 초성 무늬: 구간 가운데 하나가 붙어 있는 문장(합집합).
+            Some(alts) => {
+                let mut any = RoaringBitmap::new();
+                for alt in alts {
+                    any |= strict(seg, alt, acc.as_ref(), budget)?;
+                }
+                any
+            }
+            None => strict(seg, &w.text, acc.as_ref(), budget)?,
+        };
         match &w.pieces {
             None => {
                 if let Some(sa) = strict_acc.as_mut() {
@@ -1110,10 +1148,38 @@ impl Index {
     fn resolve_opts(&self, query: &str, opts: &SearchOptions) -> Result<ParsedQuery> {
         let mut parsed = self.resolve_inner(query, opts.split)?;
         add_phrases(&mut parsed, &opts.phrases);
+        if opts.initials {
+            self.apply_initials(&mut parsed, &opts.phrases)?;
+        }
         if let Some(relaxed) = self.relax_particles(&parsed, opts)? {
             parsed = relaxed;
         }
         Ok(parsed)
+    }
+
+    /// SEARCH2A: 초성 무늬 낱말(구문 낱말 제외)을 조각 사전에서 찾은 후보 구간 목록으로 바꾼다(`Segment::initials_spans`).
+    /// 구간은 추정 문장 수가 많은 것부터 최대 `initials::MAX_SPANS`개.
+    fn apply_initials(&self, parsed: &mut ParsedQuery, phrases: &[String]) -> Result<()> {
+        let phrase_words: Vec<String> = phrases.iter().map(|p| crate::fold(p)).collect();
+        for w in &mut parsed.words {
+            if phrase_words.contains(&w.text) {
+                continue;
+            }
+            let Some(pattern) = crate::initials::Pattern::new(&w.text) else { continue };
+            let mut spans = HashMap::new();
+            for v in &self.views {
+                v.seg.initials_spans(&pattern, &mut spans)?;
+            }
+            // 흔한 구간부터 최대 MAX_SPANS개, 목록은 글자 순(질의 이력 캐시 열쇠가 같게).
+            let mut ranked: Vec<(String, u64)> = spans.into_iter().collect();
+            ranked.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            ranked.truncate(crate::initials::MAX_SPANS);
+            let mut alts: Vec<String> = ranked.into_iter().map(|(s, _)| s).collect();
+            alts.sort();
+            w.pieces = None;
+            w.alts = Some(alts);
+        }
+        Ok(())
     }
 
     /// 조사 대체 검색(SEARCHQ1): 검색어가 색인의 어떤 살아 있는 문장에도 맞지 않고(범위 거르기 전), 낱말 끝 조사를
@@ -1140,6 +1206,9 @@ impl Index {
         let text: Vec<&str> = parsed.words.iter().zip(&stems).filter(|(w, _)| !phrase_words.contains(&w.text)).map(|(w, s)| s.unwrap_or(&w.text)).collect();
         let mut relaxed = self.resolve_inner(&text.join(" "), opts.split)?;
         add_phrases(&mut relaxed, &opts.phrases);
+        if opts.initials {
+            self.apply_initials(&mut relaxed, &opts.phrases)?;
+        }
         for d in &parsed.dropped {
             if !relaxed.dropped.contains(d) {
                 relaxed.dropped.push(d.clone());
@@ -1367,6 +1436,69 @@ impl Index {
         }
         lock_cache(cache).store(&key, &parsed.words, fresh);
         Ok(out)
+    }
+
+    /// SEARCH2A '이름과 본문에 나뉜 낱말': 낱말(비교형으로 바꿈)마다 그 낱말이 붙어 있는 그대로(또는 초성 무늬면 구간 중
+    /// 하나가) 든 살아 있는 문서와 그 낱말의 가장 높은 위계 문장을 낸다. 범위(`allow`·`deny`·폴더·형식·기간)는 검색과
+    /// 같게 거른다. 붙여 쓴 낱말 나누기·조사 대체는 하지 않는다(낱말 그대로). 2글자 미만 낱말은 빈 표다.
+    pub fn word_docs(&self, words: &[String], opts: &SearchOptions) -> Result<WordDocs> {
+        guard(|| {
+            let mut budget = Budget::new(opts);
+            let mut parsed = ParsedQuery::default();
+            for w in words {
+                let f = crate::fold(w);
+                parsed.words.push(QueryWord { text: f, pieces: None, alts: None });
+            }
+            if opts.initials {
+                self.apply_initials(&mut parsed, &[])?;
+            }
+            let mut out = WordDocs { words: vec![HashMap::new(); parsed.words.len()], ..WordDocs::default() };
+            for view in &self.views {
+                budget.check()?;
+                let allowed = candidate_docs_for_query(view, &[], opts)?;
+                let tables = view.seg.tables();
+                let mut together: Option<RoaringBitmap> = None;
+                for (wi, w) in parsed.words.iter().enumerate() {
+                    if w.text.chars().count() < MIN_WORD_CHARS {
+                        together = Some(RoaringBitmap::new());
+                        continue;
+                    }
+                    let sents = &eval_seg(&view.seg, std::slice::from_ref(w), None, &mut budget)?.0 - &view.deleted;
+                    let map = &mut out.words[wi];
+                    for sid in &sents {
+                        let (Some(local), Some(level)) = (tables.doc_of(sid), tables.level(sid)) else { continue };
+                        if allowed.as_ref().is_some_and(|a| !a.contains(local)) {
+                            continue;
+                        }
+                        let Some(rec) = tables.doc(local) else { return corrupt("document out of range") };
+                        if !opts.admits(rec.doc_id) {
+                            continue;
+                        }
+                        let para = view.seg.para(sid)?;
+                        out.dates.insert(rec.doc_id, rec.date);
+                        map.entry(rec.doc_id)
+                            .and_modify(|d| {
+                                if (level, para) < (d.level, d.para) {
+                                    *d = WordDoc { level, para };
+                                }
+                            })
+                            .or_insert(WordDoc { level, para });
+                    }
+                    together = Some(match together {
+                        None => sents,
+                        Some(t) => t & sents,
+                    });
+                }
+                for sid in together.unwrap_or_default() {
+                    if let Some(rec) = tables.doc_of(sid).and_then(|l| tables.doc(l)) {
+                        if allowed.as_ref().is_none_or(|a| tables.doc_of(sid).is_some_and(|l| a.contains(l))) && opts.admits(rec.doc_id) {
+                            out.together.insert(rec.doc_id);
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        })
     }
 
     /// 질의 이력 캐시를 켜거나(`Some`) 끈다(`None`). 켜면 같은 질의·좁히는 질의·새 세대의 같은 질의가 남은 조각의

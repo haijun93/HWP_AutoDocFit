@@ -61,10 +61,16 @@ class Initials:
                 low = 0xAC00 + 588 * index
                 parts.append(f"[{chr(low)}-{chr(low + 587)}{char}]")
         self.pattern = re.compile("".join(parts))
+        # SEARCH2A: 겹치는 구간까지 모두 찾는 꼴(본문 초성 검색 구간, kfind_core::initials::Pattern::spans 와 같음).
+        self._overlapping = re.compile("(?=(" + "".join(parts) + "))")
 
     def __call__(self, folded):
         """``folded``는 :func:`compact` 꼴."""
         return self.pattern.search(folded) is not None
+
+    def spans(self, folded):
+        """무늬에 맞는 모든 구간(겹치는 것 포함, 앞에서부터). 본문·위계 초성 검색이 색인 조각에서 찾는 구간과 같다."""
+        return [m.group(1) for m in self._overlapping.finditer(folded)]
 
     def literal(self, folded):
         """자모가 이름에 그대로 들어 있는가(초성 검색이 아니어도 맞는 것)."""

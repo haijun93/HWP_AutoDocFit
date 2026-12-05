@@ -59,6 +59,10 @@ pub const DOCS: &[Doc] = &[
     Doc { folder: "2026 예산", name: "예산 설명 자료.hwp", paras: &[(0, "예산안 설명 자료"), (8, "예산 집행 효율화 방안을 담았다.")] },
     Doc { folder: "예산 집행", name: "1분기 집행 실적.xlsx", paras: &[(8, "1분기 집행 실적 합계")] },
     Doc { folder: "예산 집행", name: "집행 잔액 정리.hwp", paras: &[(0, "집행 잔액 정리"), (8, "불용액을 반납한다.")] },
+    // SEARCH2A '나뉜 낱말': 낱말 일부는 이름·폴더에, 나머지는 위계·본문 문장에만 있다.
+    Doc { folder: "주차", name: "주차장 확충 계획.hwp", paras: &[(0, "주차 공간 늘리기"), (8, "공영주차장 2곳을 새로 짓는다.")] },
+    Doc { folder: "주차", name: "공영주차장 운영 지침.hwp", paras: &[(0, "운영 지침"), (4, "□ 주차면 확충 방안"), (8, "요금 체계를 정비한다.")] },
+    Doc { folder: "청사관리", name: "리모델링 추진.hwp", paras: &[(0, "노후 시설 개선"), (4, "□ 기본 설계 착수"), (8, "공정표를 붙인다.")] },
 ];
 
 /// 폴더 이름도 파일명 단의 결과가 될 수 있다. 질의마다 일치하는 폴더가 여러 개인 경우를 만든다.
@@ -119,6 +123,29 @@ pub const CASES: &[Case] = &[
     Case { query: "(공사|용역) 계약", top: None, tiers: &[("공사 계약서_최종.hwp", N), ("용역 계약 검토 보고.hwpx", N), ("계약 심의위원회 회의록.hwp", H)] },
     Case { query: "*.hwpx", top: None, tiers: &[("용역 계약 검토 보고.hwpx", N)] },
     Case { query: "민원 dm:2026", top: None, tiers: &[("민원 처리 결과 보고.hwp", N), ("주정차 단속 개선 계획.hwpx", H), ("소음 피해 조사.hwp", B)] },
+];
+
+/// SEARCH2A '나뉜 낱말' 점검: (질의, 문서, 기대 단, 위치 줄에 있어야 할 글). 문서가 None이면 '나뉜 일치'가 하나도 없어야 한다.
+pub struct SplitCase {
+    pub query: &'static str,
+    pub doc: Option<&'static str>,
+    pub tier: ResultKind,
+    pub location: &'static [&'static str],
+}
+
+pub const SPLIT_CASES: &[SplitCase] = &[
+    // 이름 '확충' + 본문 '공영주차장' → 이름+본문(본문 단 앞).
+    SplitCase { query: "공영주차장 확충", doc: Some("주차장 확충 계획.hwp"), tier: B, location: &["나뉜 일치", "이름: 확충", "본문: 공영주차장"] },
+    // 이름 '공영주차장' + 위계 문장 '확충' → 이름+위계(위계 단). 같은 질의에서 위 문서보다 앞.
+    SplitCase { query: "공영주차장 확충", doc: Some("공영주차장 운영 지침.hwp"), tier: H, location: &["이름: 공영주차장", "위계: 확충"] },
+    // 폴더 '청사관리' + 이름 '리모델링' + 위계 '설계'.
+    SplitCase { query: "청사 리모델링 설계", doc: Some("리모델링 추진.hwp"), tier: H, location: &["이름: 리모델링", "폴더: 청사", "위계: 설계"] },
+    // 순서를 바꿔도 같다.
+    SplitCase { query: "확충 공영주차장", doc: Some("주차장 확충 계획.hwp"), tier: B, location: &["본문: 공영주차장"] },
+    // 어디에도 없는 낱말이 있으면 나뉜 일치가 아니다.
+    SplitCase { query: "공영주차장 증설", doc: None, tier: B, location: &[] },
+    // 따옴표 구문·문법 질의는 나뉜 일치를 하지 않는다.
+    SplitCase { query: "\"공영주차장 확충\"", doc: None, tier: B, location: &[] },
 ];
 
 /// 기대와 다르지만 바꾸지 않은 첫 줄(질의, 이유). 파일명 단 안의 순서는 이름 색인의 관련도를 따른다.
@@ -259,25 +286,35 @@ pub struct Outcome {
     pub query: &'static str,
     pub totals: [usize; 3],
     pub first_page: Vec<(String, bool, ResultKind)>,
+    /// 첫 페이지 줄의 위치 줄(나뉜 일치 설명 확인용).
+    pub locations: Vec<String>,
     pub errors: Vec<String>,
 }
 
 /// 앱·퀵몽땅검색과 같은 경로로 한 질의를 모으고 첫 페이지를 낸다.
 pub fn run(backend: &mut Backend, pipe: &str, query: &'static str) -> Result<Outcome, String> {
     let content = unified::content_query(query);
+    // SEARCH2A: 창·앱 호스트와 같이 위계 전수 조회 때 '나뉜 일치'를 한 번 계산해 위계·본문 단에 넣는다.
+    let mut split: Option<ktm::backend::split::SplitRows> = None;
     let session = unified::collect(80, &AtomicBool::new(false), |kind, top| {
         if kind == ResultKind::Names {
             let rows = unified::fetch_names(pipe, query, None, None, None, "relevance", top, true)?;
             return Ok(Answer { rows, terms: unified::query_terms(query), ..Answer::default() });
         }
         let Some(text) = content.text.as_deref() else { return Ok(Answer::default()) };
-        backend.search_snapshot(text, kind == ResultKind::Hierarchy, None, None, None, MatchMode::AllTerms, None, true)
+        let mut answer = backend.search_snapshot(text, kind == ResultKind::Hierarchy, None, None, None, MatchMode::AllTerms, None, true)?;
+        if top == 0 {
+            let rows = split.get_or_insert_with(|| backend.split_matches(text, None, None, None, None).unwrap_or_default());
+            unified::add_split(kind, &mut answer, rows);
+        }
+        Ok(answer)
     }, |_| {})?;
     let page = session.page(unified::Cursor::default(), 80)?;
     Ok(Outcome {
         query,
         totals: page.totals,
         first_page: page.answer.rows.iter().map(|r| (r.name.clone(), r.is_dir, r.match_kinds[0])).collect(),
+        locations: page.answer.rows.iter().map(|r| r.location.clone()).collect(),
         errors: session.errors.clone(),
     })
 }
@@ -331,7 +368,24 @@ pub fn evaluate(root: &Path, pipe: &str) -> Result<Value, String> {
             "tier_mismatches":mismatches,"errors":outcome.errors,
             "first_page":outcome.first_page.iter().take(12).map(|r| format!("{}{} [{}]", r.0, if r.1 {"/"} else {""}, tier_name(r.2))).collect::<Vec<_>>()}));
     }
-    Ok(json!({"queries":CASES.len(),"documents":DOCS.len() + 300,"folders":EXTRA_FOLDERS.len(),
+    // SEARCH2A '나뉜 낱말' 사례.
+    let (mut split_ok, mut split_rows) = (0, Vec::new());
+    for case in SPLIT_CASES {
+        let outcome = run(&mut backend, pipe, case.query)?;
+        let splits: Vec<(String, ResultKind, String, usize)> = outcome.first_page.iter().zip(&outcome.locations).enumerate()
+            .filter(|(_, (_, loc))| loc.starts_with(ktm::backend::split::SPLIT_LABEL))
+            .map(|(i, (r, loc))| (r.0.clone(), r.2, loc.clone(), i)).collect();
+        let ok = match case.doc {
+            None => splits.is_empty(),
+            Some(doc) => splits.iter().any(|(name, tier, loc, _)| {
+                name == doc && *tier == case.tier && case.location.iter().all(|want| loc.contains(want))
+            }),
+        };
+        split_ok += ok as usize;
+        split_rows.push(json!({"query":case.query,"doc":case.doc,"want":tier_name(case.tier),"ok":ok,
+            "split_rows":splits.iter().map(|(n, t, l, i)| json!({"name":n,"tier":tier_name(*t),"location":l,"position":i})).collect::<Vec<_>>()}));
+    }
+    Ok(json!({"queries":CASES.len(),"documents":DOCS.len() + 300,"split_cases_met":[split_ok, SPLIT_CASES.len()],"split_cases":split_rows,"folders":EXTRA_FOLDERS.len(),
         "tier_expectation_met":[tier_ok, tier_all],"expected_top_met":[top_ok, top_all],"expected_top_missed":top_missed,
         "known_top_differences":KNOWN_TOP_DIFFERENCES.iter().map(|(q, why)| json!({"query":q,"why":why})).collect::<Vec<_>>(),
         "labeled_docs_on_first_page":[visible, tier_all],"queries_with_empty_body_tier":empty_body,

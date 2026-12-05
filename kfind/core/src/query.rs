@@ -21,6 +21,9 @@ pub struct QueryWord {
     pub text: String,
     /// 나눈 조각(2개 이상). 없으면 붙어 있는 일치만.
     pub pieces: Option<Vec<String>>,
+    /// SEARCH2A 초성 무늬(`SearchOptions::initials`): 색인 어절에서 찾은, 무늬에 맞는 구간들. Some이면 `text` 대신
+    /// 이 구간 가운데 하나가 붙어 있는 문장이 일치한다(빈 목록이면 일치 없음).
+    pub alts: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,7 +42,7 @@ pub fn parse_query(q: &str) -> ParsedQuery {
                 out.dropped.push(f);
             }
         } else if !out.words.iter().any(|w| w.text == f) {
-            out.words.push(QueryWord { text: f, pieces: None });
+            out.words.push(QueryWord { text: f, pieces: None, alts: None });
         }
     }
     out
@@ -569,8 +572,11 @@ pub(crate) fn add_phrases(parsed: &mut ParsedQuery, phrases: &[String]) {
             continue;
         }
         match parsed.words.iter_mut().find(|w| w.text == f) {
-            Some(w) => w.pieces = None,
-            None => parsed.words.push(QueryWord { text: f, pieces: None }),
+            Some(w) => {
+                w.pieces = None;
+                w.alts = None;
+            }
+            None => parsed.words.push(QueryWord { text: f, pieces: None, alts: None }),
         }
     }
 }

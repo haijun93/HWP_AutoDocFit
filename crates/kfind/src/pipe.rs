@@ -343,7 +343,11 @@ fn words_json(words: &[kfind_core::QueryWord]) -> Value {
     Value::Array(
         words
             .iter()
-            .map(|w| json!({"text":w.text,"pieces":w.pieces}))
+            .map(|w| match &w.alts {
+                // SEARCH2A 초성 무늬: 실제로 찾은 구간(강조용). 옛 화면은 모르는 열쇠를 무시한다.
+                Some(alts) => json!({"text":w.text,"pieces":w.pieces,"alts":alts}),
+                None => json!({"text":w.text,"pieces":w.pieces}),
+            })
             .collect(),
     )
 }
@@ -508,6 +512,7 @@ impl Handler {
             deny: (!deny.is_empty()).then(|| Arc::new(deny)),
             phrases: filters.phrases.clone(),
             file_types,
+            initials: !filters.no_initials,
             ..Default::default()
         })
     }
@@ -1287,6 +1292,26 @@ mod tests {
             .iter()
             .map(|h| h["doc_key"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// SEARCH2A: 본문·위계 초성 검색은 기본 켬, `filters.no_initials`로 끈다. 찾은 구간은 `words[].alts`로 알린다.
+    #[test]
+    fn body_initials_are_on_by_default_and_can_be_turned_off() {
+        let d = tempfile::tempdir().unwrap();
+        let h = Handler::new(d.path().to_owned());
+        ingest(&h, "k1", r"D:\자료\보고.hwp", &["tm"], "py", 1, json!([{"p":0,"lv":1,"t":"분기별 보고서 제출"}])).unwrap();
+        ingest(&h, "k2", r"D:\자료\보건.hwp", &["tm"], "py", 1, json!([{"p":0,"lv":8,"t":"보건소 운영 현황"}])).unwrap();
+        let on = query(&h, "ㅂㄱㅅ", json!({}));
+        let mut got = keys(&on);
+        got.sort();
+        assert_eq!(got, ["k1", "k2"]);
+        assert_eq!(on["words"][0]["alts"], json!(["보건소", "보고서"]));
+        assert_eq!(count(&h, "ㅂㄱㅅ 운영", json!({}))["total_docs"], 1);
+        let off = query(&h, "ㅂㄱㅅ", json!({"filters":{"no_initials":true}}));
+        assert_eq!(off["total_docs"], 0);
+        assert!(off["words"][0].get("alts").is_none());
+        // 초성이 없는 질의는 켬·끔이 같다.
+        assert_eq!(keys(&query(&h, "보고서", json!({}))), keys(&query(&h, "보고서", json!({"filters":{"no_initials":true}}))));
     }
 
     #[test]

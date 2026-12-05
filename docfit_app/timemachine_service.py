@@ -943,12 +943,15 @@ class TimemachineService:
         if len(extra) != len(stored_extra):
             bad.append("extra_name_folders")
         realtime = value("realtime_index", lambda v: type(v) is bool, False)
+        # SEARCH2A: 본문·위계 초성 검색은 기본 켬. 끈 경우에만 저장한다(키가 없으면 켬).
+        body_initials = value("body_initials", lambda v: type(v) is bool, True)
         # SEARCHDEC2(사용자 승인 2026-12-05): 통합 보기는 사용자가 칩에서 직접 고른 값(표시 unified_view_user_set)만
         # 존중한다. 예전 판은 설정을 저장할 때마다 unified_view(대개 false)를 자동으로 함께 썼으므로 표시가 없는
         # 값은 고른 것이 아니라고 보고 새 기본(켬)으로 읽는다. 파일은 읽을 때 해석만 하고 고치지 않는다.
         unified_chosen = data.get("unified_view_user_set") is True and type(data.get("unified_view")) is bool
         settings = {**({"extra_name_folders": extra} if extra else {}),
                     **({"realtime_index": True} if realtime else {}),
+                    **({"body_initials": False} if not body_initials else {}),
                     **({"unified_view_user_set": True} if unified_chosen else {}),
                     "roots": roots, "time_mode": mode, "enabled": enabled, "extensions": extensions,
                     "search_engine": engine, "rust_content_index": rust_content_index,
@@ -1425,6 +1428,9 @@ class TimemachineService:
                 raise KfindError("kfind_seeding")
             # tm은 공유 서비스 범위. 조사 폴더는 앱 설정마다 달라 전체 순위 뒤 현재 폴더로 거른다.
             filters = {key: parsed[key] for key in ("ext", "path", "after", "before", "exclude", "phrases")}
+            # SEARCH2A: 초성 검색은 서비스 기본(켬). 사용자가 끈 경우에만 보낸다(옛 서비스는 모르는 거르개를 거절한다).
+            if self._settings.get("body_initials", True) is False:
+                filters["no_initials"] = True
             if start is not None: filters["start_date"] = kfind_day(start)
             if end is not None: filters["end_date"] = kfind_day(end, end_boundary=True)
             if not hierarchy:
@@ -1638,6 +1644,7 @@ class TimemachineService:
             # 종류를 고르지 않았으면 폴더 이름 일치도 파일명 단에 낸다.
             "files_only": bool(kinds),
             "exclude_dirs": sorted(EXCLUDED_DIRS),
+            "body_initials": self._settings.get("body_initials", True) is not False,
             "related_queries": len(parse_related_query(query)) > 1,
             "paragraphs": str(Path(self._content_db).resolve())})
         return {"ok": True, "generation": generation}
@@ -1687,6 +1694,11 @@ class TimemachineService:
                 raise ValueError("실시간 색인은 설치한 앱에서만 켤 수 있습니다.")
             if realtime:
                 settings["realtime_index"] = True
+            body_initials = payload.get("body_initials", self._settings.get("body_initials", True))
+            if type(body_initials) is not bool:
+                raise ValueError("설정 값을 확인해 주세요.")
+            if not body_initials:
+                settings["body_initials"] = False
             if self._settings.get("unified_view_user_set") is True:  # 칩에서 고른 표시는 다른 설정 저장에도 남긴다.
                 settings["unified_view_user_set"] = True
             with self._settings_lock:

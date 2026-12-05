@@ -1,0 +1,32 @@
+{
+  "about": "SEARCH2A 본문·위계 초성 검색 공용 사례표. 합성 자료만. kfind/core(tests/body_initials.rs)와 Python(tests/test_search2a_body_initials.py)이 같은 표를 읽는다. 무늬 규칙은 파일명 초성(name_query_cases.json 'korean')과 같다.",
+  "spans": [
+    {"pattern": "ㅂㄱㅅ", "word": "보고서를", "spans": ["보고서"]},
+    {"pattern": "ㅂㄱㅅ", "word": "주간보건소", "spans": ["보건소"]},
+    {"pattern": "ㅂㄱㅅ", "word": "ㅂㄱㅅ", "spans": ["ㅂㄱㅅ"]},
+    {"pattern": "ㅂㄱㅅ", "word": "보고", "spans": []},
+    {"pattern": "보고ㅅ", "word": "업무보고서", "spans": ["보고서"]},
+    {"pattern": "보고ㅅ", "word": "보건소", "spans": []},
+    {"pattern": "ㄱㄱ", "word": "가계계획", "spans": ["가계", "계계"]},
+    {"pattern": "ㅇㅅㅈㅎ", "word": "예산집행을", "spans": ["예산집행"]},
+    {"pattern": "ㄱㅇㅈㅊㅈ", "word": "공영주차장", "spans": ["공영주차장"]},
+    {"pattern": "ㅎㅈ", "word": "보고서", "spans": []}
+  ],
+  "docs": [
+    {"id": 1, "sentences": [{"level": 1, "text": "공영주차장 확충 계획"}, {"level": 8, "text": "주차 공간을 늘린다."}]},
+    {"id": 2, "sentences": [{"level": 8, "text": "분기별 보고서를 제출한다."}]},
+    {"id": 3, "sentences": [{"level": 2, "text": "보건소 운영 현황"}]},
+    {"id": 4, "sentences": [{"level": 8, "text": "예산집행 실적을 점검한다."}]},
+    {"id": 5, "sentences": [{"level": 8, "text": "무더위쉼터 운영 결과"}]}
+  ],
+  "queries": [
+    {"query": "ㅂㄱㅅ", "on": [2, 3], "off": []},
+    {"query": "보고ㅅ", "on": [2], "off": []},
+    {"query": "ㄱㅇㅈㅊㅈ", "on": [1], "off": []},
+    {"query": "ㅇㅅㅈㅎ 실적", "on": [4], "off": []},
+    {"query": "ㅂㄱㅅ 운영", "on": [3], "off": []},
+    {"query": "보고서", "on": [2], "off": [2]},
+    {"query": "ㅁㄷㅇㅅㅌ", "on": [5], "off": []},
+    {"query": "ㅎㅎㅎ", "on": [], "off": []}
+  ]
+}

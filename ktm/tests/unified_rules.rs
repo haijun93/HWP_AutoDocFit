@@ -134,4 +134,11 @@ fn business_corpus_ranking_meets_written_expectations() {
         assert!(case["leading_folders"].as_u64().unwrap() <= unified::LEADING_FOLDERS as u64, "{case}");
         assert!(case["errors"].as_array().unwrap().is_empty(), "{case}");
     }
+    // SEARCH2A '나뉜 낱말': 이름·폴더와 위계·본문에 나뉜 낱말 사례가 모두 기대대로.
+    let (ok, all) = pair("split_cases_met");
+    assert_eq!(ok, all, "{}", serde_json::to_string_pretty(&report["split_cases"]).unwrap());
+    // 순위: 이름+위계(위계 단)가 이름+본문(본문 단)보다 앞.
+    let parking = report["split_cases"].as_array().unwrap().iter().find(|c| c["query"] == "공영주차장 확충").unwrap();
+    let position = |name: &str| parking["split_rows"].as_array().unwrap().iter().find(|r| r["name"] == name).unwrap()["position"].as_u64().unwrap();
+    assert!(position("공영주차장 운영 지침.hwp") < position("주차장 확충 계획.hwp"), "{parking}");
 }

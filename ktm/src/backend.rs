@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
+pub mod split;
 pub mod unified;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -74,6 +75,8 @@ pub struct Row {
     pub is_dir: bool,
     /// FOLDERQ1: 낱말 일부가 조상 폴더 이름에만 있는 파일명 '경로 일치'(이름 일치 뒤에 온다).
     pub path_match: bool,
+    /// SEARCH2A '나뉜 일치': 낱말마다 맞은 곳(`split::NAME`·`FOLDER`·`HIERARCHY`·`BODY`). 비어 있으면 보통 결과.
+    pub split: Vec<(String, &'static str)>,
     pub path: String,
     pub name: String,
     pub parent: String,
@@ -425,6 +428,8 @@ pub struct Backend {
     /// SEARCHQ3: 약어 찾기표(None이면 약어를 넓히지 않음)와 한자·영문 혼용 갈래 사용 여부.
     synonyms: Option<std::sync::Arc<kfind_core::expand::Synonyms>>,
     variants: bool,
+    /// SEARCH2A: 본문·위계 초성 검색(`SearchOptions::initials`). 창·앱 호스트가 설정에 따라 켠다.
+    initials: bool,
     root: PathBuf,
     index: Index,
     table_stamp: Option<(u64, Option<std::time::SystemTime>)>,
@@ -539,6 +544,7 @@ impl Backend {
             related_queries: false,
             synonyms: None,
             variants: false,
+            initials: false,
             root: root.to_owned(),
             index,
             table_stamp: None,
@@ -565,6 +571,11 @@ impl Backend {
     pub fn set_expansion(&mut self, synonyms: Option<std::sync::Arc<kfind_core::expand::Synonyms>>) {
         self.synonyms = synonyms;
         self.variants = true;
+    }
+
+    /// SEARCH2A: 본문·위계 초성 검색 켬/끔(설정 `body_initials`).
+    pub fn set_initials(&mut self, on: bool) {
+        self.initials = on;
     }
 
     /// 시작할 때 한 번: 문서 표 읽기, 문단 표 열기, 질의 한 번으로 매핑 쪽을 데운다(창 표시 경로에서 무거운 일 0).
@@ -622,11 +633,31 @@ impl Backend {
                 row.preview = body;
                 if let Some(lbl) = loc_label {
                     if !lbl.is_empty() {
-                        row.location = lbl;
+                        // SEARCH2A: 나뉜 일치는 낱말이 맞은 곳 설명을 지우지 않고 문단 위치를 덧붙인다.
+                        row.location = if row.split.is_empty() {
+                            lbl
+                        } else {
+                            format!("{} · {lbl}", split::describe(&row.split))
+                        };
                     }
                 }
             }
         }
+    }
+
+    /// 문서 표(문서 번호 → 경로)를 바뀌었을 때만 다시 읽는다.
+    fn refresh_paths(&mut self) -> Result<()> {
+        let path = self.root.join("doctable.jsonl");
+        let stamp = match std::fs::metadata(&path) {
+            Ok(m) => Some((m.len(), m.modified().ok())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        if stamp != self.table_stamp {
+            self.paths = read_paths(&path, None)?;
+            self.table_stamp = stamp;
+        }
+        Ok(())
     }
 
     pub fn search(&mut self, query: &str, hierarchy: bool) -> Result<Vec<Row>> {
@@ -818,6 +849,7 @@ impl Backend {
             start_date,
             end_date,
             folder: folder.map(str::to_owned),
+            initials: self.initials,
             ..SearchOptions::default()
         };
         self.index
@@ -903,7 +935,11 @@ impl Backend {
             terms.push(p.clone());
         }
         for w in &result.words {
-            terms.push(w.text.clone());
+            // 초성 무늬는 무늬 글자 대신 실제로 찾은 구간을 강조한다.
+            match &w.alts {
+                Some(alts) => terms.extend(alts.iter().cloned()),
+                None => terms.push(w.text.clone()),
+            }
             terms.extend(w.pieces.iter().flatten().cloned());
         }
         if terms.is_empty() || kfind_core::fold(search_text).chars().count() == 1 {
@@ -911,17 +947,7 @@ impl Backend {
         }
         terms.sort();
         terms.dedup();
-        let path = self.root.join("doctable.jsonl");
-        let stamp = match std::fs::metadata(&path) {
-            Ok(m) => Some((m.len(), m.modified().ok())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
-        if stamp != self.table_stamp {
-            let paths = read_paths(&path, None)?;
-            self.paths = paths;
-            self.table_stamp = stamp;
-        }
+        self.refresh_paths()?;
         let mut rows: Vec<Row> = result
             .hits
             .iter()
@@ -1007,6 +1033,7 @@ fn row(hit: &DocHit, path: Option<&str>) -> Row {
         doc_id: hit.doc_id,
         is_dir: false,
         path_match: false,
+        split: Vec::new(),
         path,
         name,
         parent,
@@ -1103,6 +1130,12 @@ pub fn pipe_search(name: &str, query: &str, hierarchy: bool) -> Result<Vec<Row>>
 
 /// QMS-EXPORT: 지정 상한을 반영한 파이프 검색.
 pub fn pipe_search_limit(name: &str, query: &str, hierarchy: bool, top: usize) -> Result<Vec<Row>> {
+    pipe_search_limit_opts(name, query, hierarchy, top, true)
+}
+
+/// SEARCH2A: `initials`가 false면 서비스에 초성 검색을 끄라고 보낸다(옛 서비스는 이 거르개를 몰라 거절하므로 켬일 때는
+/// 보내지 않는다 — 켬이 서비스 기본값).
+pub fn pipe_search_limit_opts(name: &str, query: &str, hierarchy: bool, top: usize, initials: bool) -> Result<Vec<Row>> {
     if kfind_core::fold(query).chars().count() < 2 {
         return Err(
             "서비스 파이프는 2글자부터 검색합니다. 1글자는 직접 색인 읽기가 필요합니다.".into(),
@@ -1111,11 +1144,11 @@ pub fn pipe_search_limit(name: &str, query: &str, hierarchy: bool, top: usize) -
     if hierarchy {
         return Err("서비스 파이프는 전체 위계 순위 질의를 아직 지원하지 않습니다.".into());
     }
-    let bytes = pipe_call_with_timeout(
-        name,
-        &json!({"command":"query", "id":1, "text":query,"top":top,"refs":1}),
-        PIPE_SEARCH_TIMEOUT,
-    )?;
+    let mut request = json!({"command":"query", "id":1, "text":query,"top":top,"refs":1});
+    if !initials {
+        request["filters"] = json!({"no_initials": true});
+    }
+    let bytes = pipe_call_with_timeout(name, &request, PIPE_SEARCH_TIMEOUT)?;
     decode_rows(&bytes)
 }
 
@@ -1420,6 +1453,7 @@ fn decode_names(bytes: &[u8]) -> Result<Vec<Row>> {
             Row {
                 is_dir,
                 path_match: i["path_match"] == true,
+                split: Vec::new(),
                 path,
                 name,
                 parent: dir,
